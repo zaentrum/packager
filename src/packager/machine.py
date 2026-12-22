@@ -67,8 +67,8 @@ def _unwritable(folders: Iterable[Path], room: int) -> str | None:
     for folder in folders:
         try:
             if not folder.exists():
-                if not any(folder.parent.iterdir()):
-                    raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))
+                if not folder.parent.exists() or not any(folder.parent.iterdir()):
+                    return f"folder missing: {folder} (a new volume needs it made once)"
                 folder.mkdir(exist_ok=True)
             with tempfile.TemporaryFile(dir=folder, prefix=".packager-") as f:
                 f.write(b"\0" * 65536)

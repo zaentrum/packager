@@ -28,7 +28,7 @@ from test_catalog_away import (
 )
 from test_library_flow import ITEM, Binaries, Share, _Killed
 
-from packager import library, machine, worker
+from packager import library, machine, main, worker
 from packager import packager as pk
 from packager.katalog import KatalogClient, NoToken, Unavailable
 
@@ -347,7 +347,11 @@ def test_a_share_that_says_it_is_full_only_when_flushed_fails_no_title(
 
 
 @rigs(ITEMS)
-def test_an_empty_mount_point_is_not_the_share(rig: Rig, tmp_path: Path) -> None:
+def test_an_empty_mount_point_is_not_the_share(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Were the start to name the package store, it would be this one.
+    monkeypatch.setattr(main, "PACKAGES_ROOT", pk.PACKAGES_ROOT, raising=False)
     rig.record(rig.catalog)
     away = tmp_path / "away"
     rig.share.lib.rename(away)
@@ -360,9 +364,31 @@ def test_an_empty_mount_point_is_not_the_share(rig: Rig, tmp_path: Path) -> None
             away.rename(rig.share.lib)
 
     rig.broker.stop.on_wait = on_wait
-    rig.run()
+    main._sweep(600.0, str(rig.share.work))              # what a start does there
+    assert list(rig.share.lib.iterdir()) == []
+    logs = rig.run()
     assert len(rig.broker.stop.waited) == 5
     rig.ended_well()
+    said = {e["reason"] for e in logs if e["event"] == "packager.not_ready"}
+    assert said == {f"folder missing: {_built_under(rig)} (a new volume needs it made once)"}
+
+
+@rigs(ITEMS)
+def test_a_new_volume_waits_until_its_folder_is_made(rig: Rig, tmp_path: Path) -> None:
+    rig.record(rig.catalog)
+    rig.share.lib.rename(tmp_path / "away")
+    rig.share.lib.mkdir()
+
+    def on_wait(waits: int) -> None:
+        assert rig.broker.committed == 0
+        if waits == 3:
+            _built_under(rig).mkdir(parents=True)
+
+    rig.broker.stop.on_wait = on_wait
+    rig.run()
+    # The title's files are still not there: that is its own fault now.
+    assert len(rig.broker.stop.waited) == 3 and rig.broker.committed == 1
+    assert len(rig.catalog.errors) == 1
 
 
 @rigs(PACKAGES)

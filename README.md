@@ -103,10 +103,25 @@ or full: the event waits, uncommitted, with `packager.not_ready` in the log
 every 30 seconds, and the work starts again once the folder takes a file. The
 empty mount point of a share that is gone is not taken for the share where
 the package store lies below it. Where the package store is the mount point
-itself, it is: the packager can't tell it from a new one. The package store's
-folder is made at the start, so a new volume, which is empty too, does not
-make the queue wait. Only where runs build is looked at: with the originals'
-share alone gone, a title fails with `source file missing`.
+itself, it is: the packager can't tell it from a new one. Only where runs
+build is looked at: with the originals' share alone gone, a title fails with
+`source file missing`.
+
+A new, empty volume looks like a share that is gone, and the packager makes
+no folder in it. Where the package store lies below the mount point, make its
+folder once, on the mounted volume, writable for the packager's user:
+
+```sh
+mkdir -m 775 /var/lib/katalog/packages
+```
+
+Until then an event that meets the empty volume waits, and `packager.not_ready`
+says `folder missing: /var/lib/katalog/packages (a new volume needs it made
+once)`. `k8s/deployment.yaml` here mounts a volume at that folder itself, so
+it needs none. The platform chart mounts the volume above it, at
+`/var/lib/katalog`, and makes the folder only in the job that loads the demo
+content (`jobs.seed`, off by default). The transcoder makes it with the first
+handoff it writes to the package store.
 
 An event whose run met a full disk waits too, while less than 10 GiB are free
 after its own files went, or less than a twentieth of the disk where that is
