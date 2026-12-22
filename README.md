@@ -107,21 +107,28 @@ itself, it is: the packager can't tell it from a new one. Only where runs
 build is looked at: with the originals' share alone gone, a title fails with
 `source file missing`.
 
-A new, empty volume looks like a share that is gone, and the packager makes
-no folder in it. Where the package store lies below the mount point, make its
-folder once, on the mounted volume, writable for the packager's user:
+A new volume needs nothing made by hand. The first run with a title to write
+makes the package store's folder: the transcoder's, with its handoff, or the
+packager's own, for a title the transcoder had nothing to encode for. Neither
+asks first whether the volume is the share: a run whose files are there
+writes into whatever is mounted.
+
+A run that has failed already, or whose files are not there, on a volume that
+holds nothing is another matter. That volume looks like a share that is gone,
+so the packager makes no folder, the event waits, and `packager.not_ready`
+says `folder missing: /var/lib/katalog/packages (a new volume needs it made
+once)`. Where a share is gone, bring it back and make nothing: a folder made
+in the empty mount point passes for the share. Where the volume is in fact
+new, make the folder once, on the mounted volume, writable for the workers'
+user:
 
 ```sh
 mkdir -m 775 /var/lib/katalog/packages
 ```
 
-Until then an event that meets the empty volume waits, and `packager.not_ready`
-says `folder missing: /var/lib/katalog/packages (a new volume needs it made
-once)`. `k8s/deployment.yaml` here mounts a volume at that folder itself, so
-it needs none. The platform chart mounts the volume above it, at
-`/var/lib/katalog`, and makes the folder only in the job that loads the demo
-content (`jobs.seed`, off by default). The transcoder makes it with the first
-handoff it writes to the package store.
+`k8s/deployment.yaml` here mounts a volume at that folder itself. The platform
+chart mounts the volume above it, at `/var/lib/katalog`; its job that loads the
+demo content (`jobs.seed`, off by default) makes the folder too.
 
 An event whose run met a full disk waits too, while less than 10 GiB are free
 after its own files went, or less than a twentieth of the disk where that is
