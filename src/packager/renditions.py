@@ -91,6 +91,29 @@ def resolve_inputs(inbox: Path, original: str) -> PackageInputs:
     return PackageInputs(video=[VideoInput("v0", Path(original))], kind="original")
 
 
+def _check_made_from(source: object, original: Path) -> None:
+    """Raise ContractError unless `original`, the title's file, is the one
+    the handoff's `source` block names. A block that names none (an older
+    transcoder) says nothing, and passes."""
+    named = source if isinstance(source, dict) else {}
+    size, quick = (named.get(key) for key in MADE_FROM_KEYS)
+    if size is None and quick is None:
+        return
+    try:
+        now = original.stat().st_size
+        if size is not None and now != size:
+            differs = f"{size} bytes, the file now {now}"
+        elif quick is not None and rec.qh1(str(original)) != quick:
+            differs = "same size, another quick hash"
+        else:
+            return
+    except FileNotFoundError as e:
+        raise ContractError(f"source file missing: {original}") from e
+    except OSError as e:
+        raise ContractError(f"source file unreadable: {original}: {e.strerror}") from e
+    raise ContractError(f"made from another file than {original.name} ({differs}): re-encode it")
+
+
 def _from_contract(path: Path, inbox: Path, original: Path) -> PackageInputs:
     try:
         contract = json.loads(path.read_text())
@@ -134,29 +157,6 @@ def _from_contract(path: Path, inbox: Path, original: Path) -> PackageInputs:
         timestamp_offset=offset,
         contract=contract,
     )
-
-
-def _check_made_from(source: object, original: Path) -> None:
-    """Raise ContractError unless `original`, the title's file, is the one
-    the handoff's `source` block names. A block that names none (an older
-    transcoder) says nothing, and passes."""
-    named = source if isinstance(source, dict) else {}
-    size, quick = (named.get(key) for key in MADE_FROM_KEYS)
-    if size is None and quick is None:
-        return
-    try:
-        now = original.stat().st_size
-        if size is not None and now != size:
-            differs = f"{size} bytes, the file now {now}"
-        elif quick is not None and rec.qh1(str(original)) != quick:
-            differs = "same size, another quick hash"
-        else:
-            return
-    except FileNotFoundError as e:
-        raise ContractError(f"source file missing: {original}") from e
-    except OSError as e:
-        raise ContractError(f"source file unreadable: {original}: {e.strerror}") from e
-    raise ContractError(f"made from another file than {original.name} ({differs}): re-encode it")
 
 
 def _encoder_of(rung: dict[str, Any]) -> str | None:
