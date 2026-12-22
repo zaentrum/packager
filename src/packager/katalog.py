@@ -67,6 +67,14 @@ log = structlog.get_logger(__name__)
 # so we never send a token within seconds of expiry.
 TOKEN_REFRESH_LEAD_SECONDS = 30
 
+# How long the catalog may take to answer a packaging-complete. It looks at
+# every file of a package-store package in the request: a long title in many
+# renditions has tens of thousands of segments, and a call given up before the
+# answer is cancelled there and starts again with the next one, without end.
+# 70,000 files at 8 ms each, a share with cold caches; far below the two hours
+# of silence after which the catalog takes a run for dead.
+PACKAGING_COMPLETE_SECONDS = 600.0
+
 # Statuses that say nothing about the title asked for: the catalog takes no
 # call from this worker (401, 403), or none just now (408, 429).
 AWAY_STATUSES = frozenset({401, 403, 408, 429})
@@ -609,6 +617,7 @@ class KatalogClient:
         self._client_id = client_id
         self._client_secret = client_secret
         self._http = httpx.Client(timeout=timeout_seconds)
+        self._package_timeout = httpx.Timeout(timeout_seconds, read=PACKAGING_COMPLETE_SECONDS)
         self._token: str | None = None
         self._token_expires_at: float = 0.0
 
@@ -804,7 +813,7 @@ class KatalogClient:
             return self._hand_over(path, payload, **ids)
 
         try:
-            resp = self._request("POST", path, json=payload)
+            resp = self._request("POST", path, json=payload, timeout=self._package_timeout)
         except NO_ANSWER as e:
             log.warning("packaging_complete.exception", **ids, error=str(e)[:200])
             raise Unrecorded(_reason(e), again, failure=False,

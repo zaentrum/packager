@@ -83,6 +83,9 @@ the log, with the event's partition and offset
 both are sent again, without end: acked then, the title would wait for a run
 nobody starts.
 
+A `packaging-complete` has ten minutes to be answered, every other call 30
+seconds: the catalog looks at every file of a package-store package first.
+
 Nothing else waits. What the packager itself can't send (a value JSON has no
 form for) fails the step at once, and the next event goes on; a failure that
 can't be sent either is one log line, `packager.failure_unsendable`.
