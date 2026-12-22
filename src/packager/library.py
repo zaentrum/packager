@@ -1539,10 +1539,20 @@ def _others(before: str | None, now: str | None) -> bool:
     return before != now and UNREADABLE not in (before, now)
 
 
-def encoded_again(handoffs: dict[Path, str | None]) -> bool:
+def encoded_again(handoffs: dict[Path, str | None]) -> bool | None:
     """Whether an inbox holds another handoff than when the run began, or
-    none any more: the item is being encoded again, or was."""
-    return any(_others(before, handoff_id(inbox)) for inbox, before in handoffs.items())
+    none any more: the item is being encoded again, or was. None where that
+    can't be told: a handoff is not there, and neither is the folder its
+    inbox lies in, which no encode removes: the share is away."""
+    again = False
+    for inbox, before in handoffs.items():
+        now = handoff_id(inbox)
+        if before is not None and now is None:
+            if not inbox.parent.is_dir():
+                return None
+            now = handoff_id(inbox)       # a share away for that one look is back
+        again = again or _others(before, now)
+    return again
 
 
 def handoff(inbox_dir: str, legacy_inbox: Path, original: str,

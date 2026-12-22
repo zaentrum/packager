@@ -354,3 +354,79 @@ def test_the_sweep_keeps_what_it_cannot_tell_about(
     monkeypatch.setattr(os, "listdir", listdir)
     _a_day_later(rig)
     assert (rig.share.staging / "version" / library.COMPLETE).is_file()
+
+
+# ------------------------- 3: the store's share lost before the step
+
+def _lost_after_the_record(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Take the share away as soon as the catalog has answered for the
+    package; it is back at the third wait."""
+    away = tmp_path / "away"
+
+    def lost(real):
+        def call(self, *args):
+            answer = real(self, *args)
+            if not away.exists() and not rig.broker.stop.waited:
+                rig.share.lib.rename(away)
+                rig.share.lib.mkdir()
+            return answer
+
+        return call
+
+    for name in ("packaging_complete", "packaging_complete_v2"):
+        monkeypatch.setattr(KatalogClient, name, lost(getattr(KatalogClient, name)))
+
+    def on_wait(waits: int) -> None:
+        assert rig.broker.committed == 0 and list(rig.share.lib.iterdir()) == []
+        assert rig.catalog.steps.get("package") != "done"
+        if waits == 3:
+            rig.share.lib.rmdir()
+            away.rename(rig.share.lib)
+
+    rig.broker.stop.on_wait = on_wait
+
+
+@pytest.mark.parametrize("job", ITEMS)
+def test_the_share_lost_after_the_record_keeps_the_message_until_the_step_is_done(
+    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(job, tmp_path, monkeypatch)
+    _lost_after_the_record(rig, tmp_path, monkeypatch)
+    rig.run()
+    assert len(rig.broker.stop.waited) == 3
+    rig.ended_well()
+    assert rig.catalog.posts == 1
+
+
+@pytest.mark.parametrize("job", ITEMS)
+def test_the_share_lost_after_a_refusal_keeps_the_message_until_the_failure_is_recorded(
+    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(job, tmp_path, monkeypatch)
+    rig.catalog.answers["packaging-complete"] = [httpx.Response(422, json={"error": "no"})]
+    _lost_after_the_record(rig, tmp_path, monkeypatch)
+    rig.run()
+    assert len(rig.broker.stop.waited) == 3 and rig.broker.committed == 1
+    assert len(rig.catalog.errors) == 1 and rig.catalog.errors[0].startswith("packaging-complete:")
+    assert rig.inbox.is_dir()
+
+
+@pytest.mark.parametrize("job", ITEMS)
+def test_a_handoff_not_there_for_one_look_before_the_step_is_no_new_encode(
+    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(job, tmp_path, monkeypatch)
+    real, answered = library.handoff_id, []
+
+    def handoff_id(inbox: Path) -> str | None:
+        if rig.catalog.posts and not answered and inbox == rig.inbox:
+            answered.append(inbox)
+            return None
+        return real(inbox)
+
+    monkeypatch.setattr(library, "handoff_id", handoff_id)
+    rig.run()
+    assert answered
+    rig.ended_well()

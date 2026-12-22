@@ -182,7 +182,10 @@ A handoff is deleted only when it is known to be the one that was packaged;
 one that can't be told stays, with a log line (`packager.inbox.kept`). Where the
 item was encoded again in the meantime, its inbox holds another one, or
 none yet: that stays, and so does the step, for the new run
-(`packager.item.overtaken`).
+(`packager.item.overtaken`). A handoff that is not there, with the folder the
+inboxes lie in gone too, says nothing of an encode: the share is away. The
+event waits, uncommitted, with `packager.catalog.unrecorded` in the log, and
+the step is recorded once the folder is back.
 
 ### When a handoff is deleted
 

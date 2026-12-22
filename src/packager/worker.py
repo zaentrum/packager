@@ -705,10 +705,13 @@ def _item_result(
         return False
 
     def overtaken() -> bool:
-        if not library.encoded_again(handoffs or {}):
-            return False
-        log.warning("packager.item.overtaken", item_id=item_id)
-        return True
+        again = library.encoded_again(handoffs or {})
+        if again is None:      # nothing is known: the message waits (Result)
+            raise Unrecorded("the inbox's folder is not there: is the share away?", overtaken,
+                             failure=False)
+        if again:
+            log.warning("packager.item.overtaken", item_id=item_id)
+        return again
 
     return Result(hand_over=hand_over, refused=refused, done=done, finish=finish,
                   overtaken=overtaken)
