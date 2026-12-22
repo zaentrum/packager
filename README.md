@@ -83,8 +83,8 @@ the catalog's sweep off nothing is retried by itself; an admin can retry the
 step after the same two hours. What went wrong is in
 the log, with the event's partition and offset
 (`packager.catalog.failure_unrecorded`). While the catalog takes neither,
-both are sent again, without end: acked then, the title would wait for a run
-nobody starts.
+both are sent again, without end: the step of a first event that never ran is
+not retried, and acked then, its title would wait for a run nobody starts.
 
 A `packaging-complete` has ten minutes to be answered, every other call 30
 seconds: the catalog looks at every file of a package-store package first.
@@ -100,10 +100,13 @@ that failed, or whose files are not there, the packager writes a small file
 where runs build (the temporary folder and the package store, or the v2
 work tree's staging folder). Where that fails, the share is gone, read-only
 or full: the event waits, uncommitted, with `packager.not_ready` in the log
-every 30 seconds, and the work starts again once the folder takes a file. An
-empty mount point is not taken for the share. Only where runs build is
-looked at: with the originals' share alone gone, a title fails with `source
-file missing`.
+every 30 seconds, and the work starts again once the folder takes a file. The
+empty mount point of a share that is gone is not taken for the share where
+the package store lies below it. Where the package store is the mount point
+itself, it is: the packager can't tell it from a new one. The package store's
+folder is made at the start, so a new volume, which is empty too, does not
+make the queue wait. Only where runs build is looked at: with the originals'
+share alone gone, a title fails with `source file missing`.
 
 An event whose run met a full disk waits too, while less than 10 GiB are free
 after its own files went, or less than a twentieth of the disk where that is
@@ -114,14 +117,17 @@ doing: it is tried again for five minutes, then the step fails. An address in
 `KATALOG_API_URL` or `OIDC_TOKEN_URL` that no call can use stops the packager
 at its start.
 
-A step that runs is reported `in_progress` again every ten minutes while its
-event waits, so the catalog does not take it for dead after two hours and
-send its event to a second worker. The wait ends, with
+While its event waits, a step is reported `in_progress` every ten minutes,
+also one whose run has not begun. The catalog takes a step that runs and is
+silent for two hours for dead, and a retry it sent that no worker starts in
+that time, and sends the event again, maybe to a second worker. A report that
+can't be made is made again after the next 30 seconds. The wait ends, with
 `packager.wait_over` in the log, the event acked, and neither a build nor a
-`failed`, once that report can't be made or the step is no longer this run's
-(it failed, finished or was reset): the catalog retries a step that runs and
-says nothing more. A step that has not started is retried by nobody, so its
-event waits on while the catalog is away.
+`failed`, once the catalog says that the step is no longer this run's (it
+failed, finished, was reset or is gone), or has taken no report for an hour:
+it retries a step that runs and says nothing more. A step the catalog has not
+taken as running is not given up: that of a first event is retried only once
+it runs.
 
 Each wait is one log event with the title's id and the reason:
 `packager.catalog.unavailable` (a read) or `packager.catalog.unrecorded` (a

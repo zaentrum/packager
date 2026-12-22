@@ -29,7 +29,7 @@ from .config import Config
 from .extras import run_extras_worker
 from .katalog import KatalogClient
 from .library import sweep_staging
-from .packager import sweep_leftovers
+from .packager import PACKAGES_ROOT, sweep_leftovers
 from .rules import RulesReporter, image_version, rules_payload
 from .worker import run_worker
 
@@ -57,7 +57,15 @@ def _sweep(grace_seconds: float, work_root: str) -> None:
     them) and in the library v2 work tree's staging folder (sweep_staging,
     that folder only; the library itself is never walked). Either finds
     nothing where its tree isn't there. On its own thread; the worker
-    doesn't wait for it."""
+    doesn't wait for it.
+
+    First the package store's folder is made, where a new volume has none:
+    later a volume that holds nothing is taken for a share that is gone
+    (machine._unwritable)."""
+    try:
+        PACKAGES_ROOT.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        structlog.get_logger("packager.main").warning("packager.store.not_made", error=str(e)[:200])
     for sweep, args in ((sweep_leftovers, (grace_seconds,)), (sweep_staging, (Path(work_root),))):
         try:
             sweep(*args)

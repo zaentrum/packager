@@ -224,14 +224,16 @@ class Messages:
         self._filled: set[tuple[int, int, bytes]] = set()
 
     def handle(self, msg: Any, work: Callable[[], object], failed: Callable[[str], object],
-               alive: Callable[[], tuple[str, bool]] = lambda: ("", True), **ids: str) -> None:
+               alive: Callable[[bool], tuple[str, bool]] = lambda _first: ("", True),
+               **ids: str) -> None:
         """Do the message's `work`, or send what it is still owed, and commit
         it once the catalog has what became of it. Until then it stays
         uncommitted and the next poll hands it out again, after a pause: the
         consumer keeps polling, and stays in its group. `failed` records on
         the job's own step that it could not be done, and why. `alive` says
         what the catalog has of that step, reporting it again where it says
-        that it runs, and whether the catalog took that."""
+        that it runs, and whether the catalog took that; told True until it
+        has answered once in this wait (reported)."""
         place = (msg.partition(), msg.offset(), msg.value())
         if (waits_for := self._not_ready.get(place)) is not None:
             if (over := self._over(place, waits_for, alive)) is not None:
@@ -254,8 +256,8 @@ class Messages:
                     # The failure itself is not taken. The catalog retries a
                     # step that runs and says nothing more, so the title is
                     # not lost once it has taken that much. Where it takes no
-                    # word at all, nothing would find the title again: the
-                    # message is kept.
+                    # word at all, nothing may find the title again (a first
+                    # event's step that never ran): the message is kept.
                     if not e.left_running():
                         raise
                     log.error(f"{self._event}.catalog.failure_unrecorded", **ids,
@@ -301,14 +303,15 @@ class Messages:
         self._consumer.commit(message=msg)
 
     def _over(self, place: tuple[int, int, bytes], wait: _Wait,
-              alive: Callable[[], tuple[str, bool]]) -> str | None:
+              alive: Callable[[bool], tuple[str, bool]]) -> str | None:
         """Why the work of a message that waits for the machine is no longer
         this run's, None while it is. Asked after the first pause and every
         REPORT_SECONDS from then on, always before the machine is, so that no
-        work is taken up again after a longer silence. Only a step that
-        runs is given up for a report that can't be made: the catalog retries
-        it once it is silent. It never retries one that has not started, so
-        that one waits on."""
+        work is taken up again after a longer silence. A report that can't be
+        made is made again after the next pause. After SILENT_SECONDS without
+        one a step the catalog has as running is given up: it retries that
+        once it is silent. One it may not have as running waits on: a first
+        event's step is retried only once it runs."""
         if place in self._owed:              # only its failure is left to send
             return None
         now = clock()
@@ -316,11 +319,13 @@ class Messages:
         if wait.word is not None and silent < REPORT_SECONDS:
             return None
         try:
-            word, taken = alive()
-        except (Unavailable, Refused) as e:
-            return f"no report: {e.reason}" if wait.word in RUNS else None
+            word, taken = alive(wait.word is None)
+        except Refused as e:                 # an answer: there is no such step
+            return f"no step: {e.reason}" if wait.word in RUNS else None
+        except Unavailable:
+            word, taken = wait.word or "", False
         if not taken:
-            return "the report was not taken"
+            return "no report taken" if word in RUNS and silent >= SILENT_SECONDS else None
         if wait.word is not None and word != wait.word:
             return f"the step is {word}"
         if word in RUNS and silent >= SILENT_SECONDS:
@@ -919,11 +924,25 @@ def _fail_item(item_id: str, client: KatalogClient, step: str, reason: str) -> N
     client.upsert_step(item_id, "failed", error=reason, step=step)
 
 
-def _item_alive(item_id: str, client: KatalogClient, step: str) -> tuple[str, bool]:
-    """What the catalog says of an item's step, reported again where it says
-    that it runs, and whether it took that (Messages.handle)."""
-    word = client.get_steps(item_id).get(step, "missing")
-    return word, word not in RUNS or client.upsert_step(item_id, "in_progress", step=step)
+def reported(word: str, waiting: str | None, runs: str,
+             report: Callable[[], bool]) -> tuple[str, bool]:
+    """Messages.handle's `alive`, for a step (or an extra) the catalog has as
+    `word`: said to run again where it runs. One that is `waiting` for its
+    worker is said to run too, and is `runs` once the catalog took that: it
+    counts an event it sent again, and nobody starts, for a failed run after
+    a while, and sends the next one."""
+    if word in RUNS:
+        return word, report()
+    if word == waiting:
+        return (runs, True) if report() else (word, False)
+    return word, True
+
+
+def _item_alive(item_id: str, client: KatalogClient, step: str,
+                first: bool) -> tuple[str, bool]:
+    return reported(client.get_steps(item_id).get(step, "missing"),
+                    "pending" if first else None, "in_progress",
+                    partial(client.upsert_step, item_id, "in_progress", step=step))
 
 
 def _handle_message(

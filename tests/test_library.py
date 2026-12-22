@@ -221,8 +221,10 @@ def test_the_work_root(monkeypatch: pytest.MonkeyPatch) -> None:
     assert Config.from_env().work_root == "/srv/share/.work"
 
 
-def test_main_sweeps_the_package_store_and_the_staging_folder(monkeypatch) -> None:
+def test_main_sweeps_the_package_store_and_the_staging_folder(monkeypatch, tmp_path) -> None:
     calls: list[tuple] = []
+    # A new volume holds nothing: the package store is made in it.
+    monkeypatch.setattr(main, "PACKAGES_ROOT", tmp_path / "packages")
 
     def leftovers(grace: float) -> int:
         calls.append(("leftovers", grace))
@@ -233,6 +235,19 @@ def test_main_sweeps_the_package_store_and_the_staging_folder(monkeypatch) -> No
     main._sweep(600.0, "/var/lib/katalog/.work")
     # One that fails doesn't keep the other from running.
     assert calls == [("leftovers", 600.0), ("staging", Path("/var/lib/katalog/.work"))]
+    assert (tmp_path / "packages").is_dir()
+
+
+def test_a_package_store_that_cannot_be_made_does_not_keep_the_sweeps(
+    monkeypatch, tmp_path,
+) -> None:
+    calls: list[str] = []
+    (tmp_path / "file").write_text("x")
+    monkeypatch.setattr(main, "PACKAGES_ROOT", tmp_path / "file" / "packages")
+    monkeypatch.setattr(main, "sweep_leftovers", lambda _grace: calls.append("leftovers"))
+    monkeypatch.setattr(main, "sweep_staging", lambda _root: calls.append("staging"))
+    main._sweep(600.0, "/var/lib/katalog/.work")
+    assert calls == ["leftovers", "staging"]
 
 
 # ---------------------------------------------------------------- the chain

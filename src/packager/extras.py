@@ -82,13 +82,13 @@ from .packager import (
 )
 from .renditions import PACKAGE_EXTRA, ContractError, resolve_inputs
 from .worker import (
-    RUNS,
     Messages,
     Result,
     _details,
     _parse_settings,
     _source_block,
     _with_settings,
+    reported,
 )
 
 log = structlog.get_logger(__name__)
@@ -365,12 +365,13 @@ def _process_extra_library(
                   details, finish)()
 
 
-def _extra_alive(extra_id: str, client: KatalogClient) -> tuple[str, bool]:
+def _extra_alive(extra_id: str, client: KatalogClient, first: bool) -> tuple[str, bool]:
     """worker._item_alive for an extra, by its state. A report moves an extra
-    of any state to `packaging`, so none is made for one that is not there."""
+    of any state to `packaging`, so none is made for one in another."""
     extra = client.get_extra(extra_id)
-    word = "gone" if extra is None or extra.removed else extra.state
-    return word, word not in RUNS or client.upsert_extra_step(extra_id, "in_progress")
+    return reported("gone" if extra is None or extra.removed else extra.state,
+                    "transcoded" if first else None, "packaging",
+                    partial(client.upsert_extra_step, extra_id, "in_progress"))
 
 
 def _handle_extra(

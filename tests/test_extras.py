@@ -850,7 +850,9 @@ def test_what_an_extras_manifest_names_it_after(
 
 # --------------------------------------------------------------------- main
 
-def test_main_runs_the_extras_loop_beside_the_items(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_runs_the_extras_loop_beside_the_items(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
     from packager import main
 
     _env(monkeypatch, KAFKA_TOPIC_PREFIX="zaentrum-demo.",
@@ -876,6 +878,7 @@ def test_main_runs_the_extras_loop_beside_the_items(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(main, "_configure_logging", lambda: None)
     monkeypatch.setattr(main.signal, "signal", lambda *_a: None)
     monkeypatch.setattr(main, "sweep_leftovers", lambda *_a, **_kw: 0)
+    monkeypatch.setattr(main, "PACKAGES_ROOT", tmp_path / "packages")
     monkeypatch.setattr(main, "run_worker", loop("items"))
     monkeypatch.setattr(main, "run_extras_worker", loop("extras"))
     monkeypatch.setattr(main.uvicorn, "run", serve)

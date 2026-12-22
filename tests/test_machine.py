@@ -9,12 +9,24 @@ from __future__ import annotations
 import errno
 import os
 import shutil
+import threading
+from functools import partial
 from pathlib import Path
 
 import httpx
 import pytest
-from test_catalog_away import ALL, EXTRAS, ITEMS, PACKAGES, Message, Rig, _encode_again, rigs
-from test_library_flow import Binaries, Share, _Killed
+from test_catalog_away import (
+    ALL,
+    BASE,
+    EXTRAS,
+    ITEMS,
+    PACKAGES,
+    Message,
+    Rig,
+    _encode_again,
+    rigs,
+)
+from test_library_flow import ITEM, Binaries, Share, _Killed
 
 from packager import library, machine, worker
 from packager import packager as pk
@@ -447,8 +459,7 @@ def _set(rig: Rig, word: str) -> None:
 
 
 @rigs(PACKAGES)
-@pytest.mark.parametrize("how", ["failed", "pending", "finished", "report refused",
-                                 "report not taken", "catalog away", "silent"])
+@pytest.mark.parametrize("how", ["failed", "pending", "finished", "gone", "silent"])
 def test_a_wait_ends_when_the_step_is_no_longer_its_runs(
     rig: Rig, monkeypatch: pytest.MonkeyPatch, how: str,
 ) -> None:
@@ -461,13 +472,9 @@ def test_a_wait_ends_when_the_step_is_no_longer_its_runs(
             _set(rig, how)
         elif how == "finished":
             _set(rig, "ready" if rig.extra else "done")
-        elif how == "report refused":
-            rig.catalog.always["heartbeat"] = 404
-        elif how == "report not taken":
-            rig.catalog.always["heartbeat"] = 503
-        elif how == "catalog away":
-            rig.catalog.always["record" if rig.extra else "steps"] = 503
-        else:                          # another title's run took three hours
+        elif how == "gone":
+            rig.catalog.always["record" if rig.extra else "steps"] = 404
+        else:                         # another title's run took three hours
             rig.broker.stop.seconds += 3 * 3600
             room[0] = 50
 
@@ -479,31 +486,189 @@ def test_a_wait_ends_when_the_step_is_no_longer_its_runs(
     assert [e["event"].rsplit(".", 1)[1] for e in logs][-2:-1] == ["wait_over"]
 
 
-@rigs(ITEMS)
-def test_a_step_that_never_started_waits_on_without_a_catalog(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch,
+CALLS = ("steps", "record", "heartbeat")
+
+
+@rigs(PACKAGES)
+@pytest.mark.parametrize("calls", [CALLS, ("heartbeat",)], ids=["catalog", "reports"])
+@pytest.mark.parametrize("first", [15, 20])
+def test_a_catalog_that_restarts_while_a_title_waits_ends_no_wait(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, first: int, calls: tuple[str, ...],
 ) -> None:
-    # Nothing retries a step that has not started: acked, it would be lost.
-    source = Path(rig.record(rig.catalog)["path"])
-    away = source.with_name("away")
-    source.rename(away)
-    library._remove(rig.inbox)
-    rig.catalog.steps["transcode"] = "not_applicable"
-    broken = _breaks(rig, monkeypatch, 60, errno.ENOTCONN)
+    room = _full(rig, monkeypatch)
+
+    def on_wait(waits: int) -> None:
+        for call in calls:
+            if first <= waits < first + 4:                # two minutes
+                rig.catalog.always[call] = 503
+            else:
+                rig.catalog.always.pop(call, None)
+        room[0] = 50 if waits == first + 14 else 1
+
+    rig.broker.stop.on_wait = on_wait
+    rig.run()
+    assert len(rig.broker.stop.waited) == first + 14
+    rig.ended_well(builds=2)
+
+
+@rigs(PACKAGES)
+@pytest.mark.parametrize("calls", [CALLS, ("heartbeat",)], ids=["catalog", "reports"])
+def test_a_running_step_is_given_up_after_an_hour_without_a_report(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, calls: tuple[str, ...],
+) -> None:
+    monkeypatch.setattr(worker, "CATALOG_PAUSE_SECONDS", 60.0)
+    _full(rig, monkeypatch)
+
+    def on_wait(waits: int) -> None:
+        if waits == 5:
+            rig.catalog.always.update(dict.fromkeys(calls, 503))
+
+    rig.broker.stop.on_wait = on_wait
+    logs = rig.run()
+    # Its last report was taken after the first pause.
+    assert rig.catalog.heard == [0, 60] and rig.broker.stop.seconds == 60 + 3600
+    assert rig.broker.committed == 1 and rig.timeline == ["commit"] and rig.inbox.exists()
+    assert [e["reason"] for e in logs if e["event"].endswith("wait_over")] == ["no report taken"]
+
+
+def test_no_title_of_ten_partitions_is_given_up_for_a_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One consumer has them all: each waits for the others' pauses too."""
+    now, committed, built = [0.0], [], []
+
+    class Stopped(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            now[0] += timeout or 0.0
+            return False
+
+    class Partition(Message):
+        def partition(self) -> int:
+            return self.offset()
+
+    class Consumer:
+        def seek(self, _to: object) -> None:
+            pass
+
+        def commit(self, message: Message) -> None:
+            committed.append(message.partition())
+
+    def full() -> str | None:
+        return "full" if now[0] < 7200 else None
+
+    def work(n: int) -> None:
+        if full():
+            raise machine.NotReady("full", full, full=True)
+        built.append(n)
+
+    def alive(_first: bool) -> tuple[str, bool]:
+        if 1800 <= now[0] < 1920:
+            raise Unavailable("http 503")
+        return "in_progress", True
+
+    monkeypatch.setattr(worker, "clock", lambda: now[0])
+    messages = worker.Messages(Consumer(), Stopped(), "packager")
+    waiting = [Partition({}, n) for n in range(10)]
+    while waiting and now[0] < 9000:
+        for message in list(waiting):
+            n = message.partition()
+            messages.handle(message, partial(work, n), lambda _reason: None, alive)
+            if n in committed:
+                waiting.remove(message)
+    assert sorted(built) == sorted(committed) == list(range(10))
+
+
+def _before_its_start(rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[bool]:
+    """A retry whose files are on a share that is gone for 3 h 20 min: it
+    waits before it has said that it runs."""
+    monkeypatch.setattr(worker, "CATALOG_PAUSE_SECONDS", 300.0)
+    rig.broker.messages[0] = Message(rig.event(status="retry"), 0)
+    there = Path(rig._record["path"]) if rig.extra else rig.inbox
+    if rig.extra:                                         # packaged as it is then
+        library._remove(rig.inbox)
+    there.rename(tmp_path / "away")
+    broken = _breaks(rig, monkeypatch, 40, errno.ENOTCONN)
     check = rig.broker.stop.on_wait
 
     def on_wait(waits: int) -> None:
         check(waits)
-        if waits == 2:
-            rig.catalog.always["steps"] = 503
-        if not broken[0] and away.exists():
-            del rig.catalog.always["steps"]
-            away.rename(source)
+        if not broken[0]:
+            (tmp_path / "away").rename(there)
+
+    rig.broker.stop.on_wait = on_wait
+    return broken
+
+
+@rigs(PACKAGES)
+def test_a_retry_that_waits_before_its_run_begins_is_said_to_run(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    # The catalog fails a retry it sent and no worker started within two
+    # hours: the last attempt would be over, with nobody to package the title.
+    _before_its_start(rig, monkeypatch, tmp_path)
+    check = rig.broker.stop.on_wait
+
+    def on_wait(waits: int) -> None:
+        check(waits)
+        if waits > 1:
+            word = rig.catalog.state if rig.extra else rig.catalog.steps["package"]
+            assert word in worker.RUNS
+            assert rig.broker.stop.seconds - rig.catalog.heard[-1] < 3600
 
     rig.broker.stop.on_wait = on_wait
     rig.run()
-    assert len(rig.broker.stop.waited) == 60
+    assert len(rig.broker.stop.waited) == 40 and rig.binaries.builds == 1
     assert rig.catalog.errors == [] and rig.catalog.rows == 1 and rig.broker.committed == 1
+
+
+@rigs(ITEMS)
+def test_a_retry_that_waits_before_its_run_begins_is_not_sent_again(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    # Sent again, it would be built by a second worker beside this one.
+    _before_its_start(rig, monkeypatch, tmp_path)
+    check, sent = rig.broker.stop.on_wait, [False]
+
+    def on_wait(waits: int) -> None:
+        check(waits)
+        if rig.broker.stop.seconds >= 7200 and rig.catalog.steps["package"] == "pending":
+            sent[0] = True
+
+    def second(_out: Path) -> None:
+        if sent[0] and rig.binaries.builds == 1:
+            client = KatalogClient(BASE, f"{BASE}/token", "worker", "not-a-secret")
+            client._http = httpx.Client(transport=httpx.MockTransport(rig.catalog))
+            worker._handle_message(ITEM, client, pk.PackageOptions(), retry=True)
+
+    rig.binaries.hooks.append(second)
+    rig.broker.stop.on_wait = on_wait
+    rig.run()
+    assert not sent[0]
+    rig.ended_well()
+
+
+@rigs(PACKAGES)
+def test_a_step_the_catalog_never_heard_of_is_not_given_up(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    # No report is taken for three hours, and the step still waits for its
+    # worker. Acked then, a first event would be retried by nobody.
+    _before_its_start(rig, monkeypatch, tmp_path)
+    check = rig.broker.stop.on_wait
+    rig.catalog.always["heartbeat"] = 503
+
+    def on_wait(waits: int) -> None:
+        check(waits)
+        if waits == 36:
+            del rig.catalog.always["heartbeat"]
+
+    rig.broker.stop.on_wait = on_wait
+    logs = rig.run()
+    assert len(rig.broker.stop.waited) == 36 and rig.broker.committed == 1
+    # It is given up only once it is said to run, which the catalog retries.
+    assert (rig.catalog.state if rig.extra else rig.catalog.steps["package"]) in worker.RUNS
+    over = [e["reason"] for e in logs if e["event"].endswith("wait_over")]
+    assert over == ["silent for too long"]
 
 
 @rigs(EXTRAS)
