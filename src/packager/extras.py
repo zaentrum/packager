@@ -27,9 +27,12 @@ Per message, as the item loop does it (worker.run_worker):
   3. `ready` is finished: nothing runs. The transcoder sends `transcoded`
      again for an extra past its transcode whenever a trigger reaches it
      again, so this is the duplicate of a run that finished; a retry the
-     catalog sent for it is only acked. Every other state packages, as
-     an unfinished item does: `packaging` too, a run that died (an
-     extra's events share one partition, so no other run is at work).
+     catalog sent for it is only acked. `pending`, `queued` and
+     `transcoding` are only acked too: the extra is being encoded again,
+     and the event of that run comes. The others package: `transcoded`;
+     `packaging`, a run that died (an extra's events share one partition,
+     so no other run is at work); `failed`, given up on before this event
+     was read, which nothing else would package.
   4. The package step goes `in_progress`, and the transcoder's handoff
      in `_inbox/extra-<extraId>/` (the unchanged renditions.json
      contract; a `"file": null` rung, or no handoff at all, is the
@@ -79,6 +82,7 @@ from .packager import (
 )
 from .renditions import PACKAGE_EXTRA, ContractError, resolve_inputs
 from .worker import (
+    RUNS,
     Messages,
     Result,
     _details,
@@ -96,6 +100,13 @@ EXTRA_TYPE = "extra"
 # The state of an extra whose package the catalog has taken. A
 # `transcoded` event for it is a duplicate of a run that finished.
 FINISHED_STATES = frozenset({"ready"})
+
+# The states before a transcode ends. The transcoder records its end before
+# it sends `transcoded`, so an event that meets one was sent before the
+# catalog put the extra back to be encoded again. Every trigger of an extra
+# goes to the transcoder, which sends an event of its own for that run; its
+# inbox is empty or half written until then.
+ENCODED_AGAIN_STATES = frozenset({"pending", "queued", "transcoding"})
 
 # The scanner's state for an extra whose file is gone; the catalog
 # queues the extra again if the file comes back.
@@ -354,6 +365,14 @@ def _process_extra_library(
                   details, finish)()
 
 
+def _extra_alive(extra_id: str, client: KatalogClient) -> tuple[str, bool]:
+    """worker._item_alive for an extra, by its state. A report moves an extra
+    of any state to `packaging`, so none is made for one that is not there."""
+    extra = client.get_extra(extra_id)
+    word = "gone" if extra is None or extra.removed else extra.state
+    return word, word not in RUNS or client.upsert_extra_step(extra_id, "in_progress")
+
+
 def _handle_extra(
     extra_id: str,
     envelope: dict[str, Any],
@@ -383,6 +402,10 @@ def _handle_extra(
                      state=extra.state)
         else:
             log.info("packager.extra.already_done", extra_id=extra_id, state=extra.state)
+        return
+    if extra.state in ENCODED_AGAIN_STATES:
+        log.info("packager.extra.stale_handover", extra_id=extra_id, state=extra.state,
+                 retry=retry)
         return
     _process_extra(extra, envelope, client, options)
 
@@ -446,7 +469,7 @@ def run_extras_worker(
 
             messages.handle(
                 msg, partial(_handle_extra, extra_id, parse_envelope(raw), client, options),
-                failed, extra_id=extra_id)
+                failed, partial(_extra_alive, extra_id, client), extra_id=extra_id)
     finally:
         consumer.close()
         log.info("packager.extra.consumer.stopped")

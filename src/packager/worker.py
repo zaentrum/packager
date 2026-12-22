@@ -68,7 +68,7 @@ import os
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -135,6 +135,18 @@ CATALOG_PAUSE_SECONDS = 30.0
 # message goes on once the catalog has recorded that. An outage is waited out.
 CATALOG_ERROR_SECONDS = 300.0
 
+# How often a message that waits for the machine reports that its run goes on.
+# The catalog takes a run silent for two hours for dead and sends its event
+# again, maybe to another worker: two would build one title in one folder.
+REPORT_SECONDS = 600.0
+# And after how long without such a report it may have, or soon will: well
+# below those two hours.
+SILENT_SECONDS = 3600.0
+# What the catalog says of an item's step, and of an extra, whose run goes on.
+RUNS = frozenset({"in_progress", "packaging"})
+
+clock = time.monotonic
+
 
 _INBOX_ROOT = PACKAGES_ROOT / "_inbox"
 
@@ -181,6 +193,16 @@ class Result:
         self._finish(self._handed)
 
 
+@dataclass
+class _Wait:
+    """A message that waits for the machine: what for, what the catalog said
+    of its step (None: not asked yet), and when it last did (at first, when
+    the wait began)."""
+    error: NotReady
+    heard: float
+    word: str | None = None
+
+
 class Messages:
     """What a consumer loop does with each message, and what it keeps of
     those it takes up again. `event` begins the names it logs by."""
@@ -197,18 +219,27 @@ class Messages:
         # And how long a message has been waited on for a catalog's 500.
         self._errored: dict[tuple[int, int, bytes], float] = {}
         # And what the machine must be able to do before it is tried again.
-        self._not_ready: dict[tuple[int, int, bytes], NotReady] = {}
+        self._not_ready: dict[tuple[int, int, bytes], _Wait] = {}
+        # And which filled the disk already.
+        self._filled: set[tuple[int, int, bytes]] = set()
 
     def handle(self, msg: Any, work: Callable[[], object], failed: Callable[[str], object],
-               **ids: str) -> None:
+               alive: Callable[[], tuple[str, bool]] = lambda: ("", True), **ids: str) -> None:
         """Do the message's `work`, or send what it is still owed, and commit
         it once the catalog has what became of it. Until then it stays
         uncommitted and the next poll hands it out again, after a pause: the
         consumer keeps polling, and stays in its group. `failed` records on
-        the job's own step that it could not be done, and why."""
+        the job's own step that it could not be done, and why. `alive` says
+        what the catalog has of that step, reporting it again where it says
+        that it runs, and whether the catalog took that."""
         place = (msg.partition(), msg.offset(), msg.value())
         if (waits_for := self._not_ready.get(place)) is not None:
-            if (why := waits_for.still()) is not None:
+            if (over := self._over(place, waits_for, alive)) is not None:
+                # No failure either: it would be written over another run's.
+                log.warning(f"{self._event}.wait_over", **ids, reason=over)
+                self._end(place, msg)
+                return
+            if (why := waits_for.error.still()) is not None:
                 log.error(f"{self._event}.not_ready", **ids, reason=why)
                 self._again(msg)
                 return
@@ -217,7 +248,7 @@ class Messages:
             try:
                 self._do(self._owed.get(place, work))
             except (Unavailable, Unrecorded) as e:
-                if not self._waited_out(place, e):
+                if not self._waited_out(place, e) and not self._too_big(place, e):
                     raise
                 if isinstance(e, Unrecorded) and e.failure:
                     # The failure itself is not taken. The catalog retries a
@@ -248,7 +279,7 @@ class Messages:
             # No title could be packaged now. The work waits, and is not even
             # tried, until the machine can do it.
             log.error(f"{self._event}.not_ready", **ids, reason=e.reason)
-            self._not_ready[place] = e
+            self._not_ready[place] = _Wait(e, clock())
             self._again(msg)
             return
         except Unavailable as e:
@@ -260,9 +291,50 @@ class Messages:
             self._owed[place] = e.again
             self._again(msg)
             return
+        self._end(place, msg)
+
+    def _end(self, place: tuple[int, int, bytes], msg: Any) -> None:
         self._owed.pop(place, None)
         self._errored.pop(place, None)
+        self._not_ready.pop(place, None)
+        self._filled.discard(place)
         self._consumer.commit(message=msg)
+
+    def _over(self, place: tuple[int, int, bytes], wait: _Wait,
+              alive: Callable[[], tuple[str, bool]]) -> str | None:
+        """Why the work of a message that waits for the machine is no longer
+        this run's, None while it is. Asked after the first pause and every
+        REPORT_SECONDS from then on, always before the machine is, so that no
+        work is taken up again after a longer silence. Only a step that
+        runs is given up for a report that can't be made: the catalog retries
+        it once it is silent. It never retries one that has not started, so
+        that one waits on."""
+        if place in self._owed:              # only its failure is left to send
+            return None
+        now = clock()
+        silent = now - wait.heard
+        if wait.word is not None and silent < REPORT_SECONDS:
+            return None
+        try:
+            word, taken = alive()
+        except (Unavailable, Refused) as e:
+            return f"no report: {e.reason}" if wait.word in RUNS else None
+        if not taken:
+            return "the report was not taken"
+        if wait.word is not None and word != wait.word:
+            return f"the step is {word}"
+        if word in RUNS and silent >= SILENT_SECONDS:
+            return "silent for too long"
+        wait.word, wait.heard = word, now
+        return None
+
+    def _too_big(self, place: tuple[int, int, bytes], error: Unavailable | Unrecorded) -> bool:
+        """Whether the message's run has filled the disk a second time."""
+        if not (isinstance(error, NotReady) and error.full):
+            return False
+        again = place in self._filled
+        self._filled.add(place)
+        return again
 
     @staticmethod
     def _do(work: Callable[[], object]) -> None:
@@ -847,6 +919,13 @@ def _fail_item(item_id: str, client: KatalogClient, step: str, reason: str) -> N
     client.upsert_step(item_id, "failed", error=reason, step=step)
 
 
+def _item_alive(item_id: str, client: KatalogClient, step: str) -> tuple[str, bool]:
+    """What the catalog says of an item's step, reported again where it says
+    that it runs, and whether it took that (Messages.handle)."""
+    word = client.get_steps(item_id).get(step, "missing")
+    return word, word not in RUNS or client.upsert_step(item_id, "in_progress", step=step)
+
+
 def _handle_message(
     item_id: str,
     client: KatalogClient,
@@ -974,6 +1053,7 @@ def run_worker(
                 partial(_handle_message, item_id, client, options, retry=is_retry(envelope),
                         takein=takein),
                 partial(_fail_item, item_id, client, TAKEIN_STEP if takein else PACKAGE_STEP),
+                partial(_item_alive, item_id, client, TAKEIN_STEP if takein else PACKAGE_STEP),
                 item_id=item_id)
     finally:
         consumer.close()

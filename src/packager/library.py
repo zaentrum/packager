@@ -1360,7 +1360,8 @@ def drop_handoff(inbox: Path | None, handoff: str | None, *, named: bool = False
     one that nothing says was packaged (UNREADABLE). Best effort: the
     transcoder empties an inbox before it writes to it. `named`: a sentinel
     names the handoff, so the file that tells which it is goes last, and a
-    crash in between leaves an inbox the next start still knows."""
+    crash in between leaves an inbox the next start still knows. Without one
+    nothing ends that delete, and the file goes first."""
     if inbox is None or handoff is None:
         return
     if handoff == UNREADABLE:
@@ -1368,8 +1369,17 @@ def drop_handoff(inbox: Path | None, handoff: str | None, *, named: bool = False
                     why="nothing says it is the handoff that was packaged")
     elif handoff_id(inbox) != handoff:
         log.warning("packager.inbox.kept", dir=str(inbox), why="not the handoff that was packaged")
-    elif not (_remove_named(inbox) if named else _remove(inbox)):
+    elif not (_remove_named(inbox) if named else _remove_unnamed(inbox)):
         log.warning("packager.inbox.cleanup_failed", dir=str(inbox))
+
+
+def _remove_unnamed(inbox: Path) -> bool:
+    """Remove an inbox no sentinel names, what makes it a handoff first: a
+    crash in between leaves none, or one that is refused, never one that
+    passes for whole with a rendition missing. prepared.mkv goes before
+    renditions.json: alone, it is a handoff of its own."""
+    return all(_remove(inbox / name) for name in (PREPARED_FILE, CONTRACT_FILE)
+               if os.path.lexists(inbox / name)) and _remove(inbox)
 
 
 def _remove_named(inbox: Path) -> bool:

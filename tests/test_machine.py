@@ -13,10 +13,10 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_catalog_away import ALL, PACKAGES, Message, Rig, rigs
+from test_catalog_away import ALL, EXTRAS, ITEMS, PACKAGES, Message, Rig, _encode_again, rigs
 from test_library_flow import Binaries, Share, _Killed
 
-from packager import library, machine
+from packager import library, machine, worker
 from packager import packager as pk
 from packager.katalog import KatalogClient, NoToken, Unavailable
 
@@ -220,6 +220,315 @@ def test_a_failure_our_own_fault_keeps_from_being_sent_is_kept(
     assert rig.timeline == [("package", "failed"), "commit"]
 
 
+# --------------------------------------------------------- how much room is enough
+
+def _too_big(rig: Rig) -> None:
+    """The first message's title fills the disk; the next would fit."""
+    def fails(_out: Path) -> None:
+        if rig.broker.position == 1:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    rig.binaries.hooks.append(fails)
+
+
+@rigs(PACKAGES)
+@pytest.mark.parametrize("small", ["volume", "temporary folder"])
+def test_a_small_volume_does_not_hold_the_queue(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, small: str,
+) -> None:
+    _queue(rig, 1)
+    temporary = Path(machine.tempfile.gettempdir())
+
+    def usage(path: Path) -> object:
+        if small == "volume" or Path(path) == temporary:
+            return DISK(50 << 30, 42 << 30, 8 << 30)
+        return DISK(9000 << 30, 8000 << 30, 1000 << 30)
+
+    monkeypatch.setattr(machine.shutil, "disk_usage", usage)
+    _too_big(rig)
+    rig.run()
+    assert rig.broker.stop.waited == [] and rig.broker.committed == 2
+    assert len(rig.catalog.errors) == 1
+
+
+@rigs(PACKAGES)
+def test_a_title_that_fills_the_disk_twice_fails(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _queue(rig, 1)
+    room = [1]
+    monkeypatch.setattr(machine.shutil, "disk_usage",
+                        lambda _path: DISK(1000 << 30, 0, room[0] << 30))
+
+    def fills(_out: Path) -> None:
+        room[0] = 1
+        if rig.broker.position == 1:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    rig.binaries.hooks.append(fills)
+    rig.broker.stop.on_wait = lambda _n: room.__setitem__(0, 50)
+    rig.run()
+    assert rig.binaries.builds == 3 and len(rig.broker.stop.waited) == 1
+    assert len(rig.catalog.errors) == 1 and rig.catalog.errors[0].startswith("packager: No space")
+    assert rig.broker.committed == 2
+
+
+# --------------------------------------------------------------- what is asked
+
+@rigs(PACKAGES)
+@pytest.mark.parametrize("how", ["takes no file", "none found"])
+def test_a_temporary_folder_that_takes_no_file_fails_no_title(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, how: str,
+) -> None:
+    broken = [True]
+    temporary, real = Path(machine.tempfile.gettempdir()), machine.tempfile.TemporaryFile
+
+    def temporary_file(*args, **kwargs):
+        if broken[0] and Path(kwargs["dir"]) == temporary:
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+        return real(*args, **kwargs)
+
+    def gettempdir() -> str:
+        if broken[0]:
+            raise FileNotFoundError(errno.ENOENT, "No usable temporary directory found")
+        return str(temporary)
+
+    if how == "none found":
+        monkeypatch.setattr(machine.tempfile, "gettempdir", gettempdir)
+    else:
+        monkeypatch.setattr(machine.tempfile, "TemporaryFile", temporary_file)
+
+    def fails(_out: Path) -> None:
+        if broken[0]:
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+
+    rig.binaries.hooks.append(fails)
+    rig.broker.stop.on_wait = lambda n: broken.__setitem__(0, n < 10)
+    rig.run()
+    assert len(rig.broker.stop.waited) == 10
+    # Without a temporary folder a run ends before it builds.
+    rig.ended_well(builds=1 if how == "none found" else 2)
+
+
+@rigs(PACKAGES)
+def test_a_share_that_says_it_is_full_only_when_flushed_fails_no_title(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    broken = [True]
+    real = os.fsync
+
+    def fsync(fd: int) -> None:
+        if broken[0]:
+            raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT))
+        real(fd)
+
+    def fails(_out: Path) -> None:
+        if broken[0]:
+            raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT))
+
+    monkeypatch.setattr(machine.os, "fsync", fsync)
+    rig.binaries.hooks.append(fails)
+    rig.broker.stop.on_wait = lambda n: broken.__setitem__(0, n < 10)
+    rig.run()
+    assert len(rig.broker.stop.waited) == 10
+    rig.ended_well(builds=2)
+
+
+@rigs(ITEMS)
+def test_an_empty_mount_point_is_not_the_share(rig: Rig, tmp_path: Path) -> None:
+    rig.record(rig.catalog)
+    away = tmp_path / "away"
+    rig.share.lib.rename(away)
+    rig.share.lib.mkdir()
+
+    def on_wait(waits: int) -> None:
+        assert list(rig.share.lib.iterdir()) == [] and rig.broker.committed == 0
+        if waits == 5:
+            rig.share.lib.rmdir()
+            away.rename(rig.share.lib)
+
+    rig.broker.stop.on_wait = on_wait
+    rig.run()
+    assert len(rig.broker.stop.waited) == 5
+    rig.ended_well()
+
+
+@rigs(PACKAGES)
+@pytest.mark.parametrize("what", ["gone", "unusable"])
+def test_a_handoff_on_a_share_that_is_gone_fails_no_title(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, what: str,
+) -> None:
+    there = rig.inbox if what == "gone" else rig.inbox / "renditions.json"
+    away = tmp_path / "away"
+    if rig.extra and what == "gone":           # its own file is packaged then
+        library._remove(rig.inbox)
+        there = Path(rig._record["path"])
+    there.rename(away)
+    if what == "unusable":
+        there.write_text('{"version": 9}')
+    broken = _breaks(rig, monkeypatch, 40, errno.ENOTCONN)
+    check = rig.broker.stop.on_wait
+
+    def on_wait(waits: int) -> None:
+        check(waits)
+        if not broken[0]:
+            away.rename(there)
+
+    rig.broker.stop.on_wait = on_wait
+    rig.run()
+    assert len(rig.broker.stop.waited) == 40
+    assert rig.catalog.errors == [] and rig.catalog.rows == 1 and rig.broker.committed == 1
+
+
+@rigs(["item-v2", "takein-v2"])
+def test_an_original_a_gone_share_keeps_in_staging_fails_no_title(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    broken = _breaks(rig, monkeypatch, 4, errno.EROFS)
+    real = library.restore_original
+    monkeypatch.setattr(library, "restore_original",
+                        lambda staging: not broken[0] and real(staging))
+    rig.run()
+    assert len(rig.broker.stop.waited) == 4
+    rig.ended_well()
+
+
+# ----------------------------------------------------- the step of one that waits
+
+def _full(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The first run fills the disk; the GiB that are free from then on."""
+    room = [1]
+    monkeypatch.setattr(machine.shutil, "disk_usage",
+                        lambda _path: DISK(1000 << 30, 0, room[0] << 30))
+
+    def fails(_out: Path) -> None:
+        if rig.binaries.builds == 1:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    rig.binaries.hooks.append(fails)
+    return room
+
+
+@rigs(PACKAGES)
+def test_a_step_that_waits_is_reported_every_ten_minutes(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    room = _full(rig, monkeypatch)
+    rig.broker.stop.on_wait = lambda n: room.__setitem__(0, 50 if n == 90 else 1)
+    rig.run()
+    rig.ended_well(builds=2)
+    assert rig.catalog.heard == [0, 30, 630, 1230, 1830, 2430, 2700]
+
+
+@rigs(PACKAGES)
+def test_a_wait_of_seven_hours_is_never_two_hours_silent(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Past that the catalog sends the event again, and a second worker
+    # builds the title beside this one.
+    monkeypatch.setattr(worker, "CATALOG_PAUSE_SECONDS", 300.0)
+    room = _full(rig, monkeypatch)
+
+    def on_wait(waits: int) -> None:
+        assert rig.broker.stop.seconds - rig.catalog.heard[-1] < 3600
+        room[0] = 50 if waits == 84 else 1
+
+    rig.broker.stop.on_wait = on_wait
+    rig.run()
+    assert rig.broker.stop.seconds == 7 * 3600
+    rig.ended_well(builds=2)
+
+
+def _set(rig: Rig, word: str) -> None:
+    if rig.extra:
+        rig.catalog.state = word
+    else:
+        rig.catalog.steps["package"] = word
+
+
+@rigs(PACKAGES)
+@pytest.mark.parametrize("how", ["failed", "pending", "finished", "report refused",
+                                 "report not taken", "catalog away", "silent"])
+def test_a_wait_ends_when_the_step_is_no_longer_its_runs(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, how: str,
+) -> None:
+    room = _full(rig, monkeypatch)
+
+    def on_wait(waits: int) -> None:
+        if waits != 5:
+            return
+        if how in ("failed", "pending"):
+            _set(rig, how)
+        elif how == "finished":
+            _set(rig, "ready" if rig.extra else "done")
+        elif how == "report refused":
+            rig.catalog.always["heartbeat"] = 404
+        elif how == "report not taken":
+            rig.catalog.always["heartbeat"] = 503
+        elif how == "catalog away":
+            rig.catalog.always["record" if rig.extra else "steps"] = 503
+        else:                          # another title's run took three hours
+            rig.broker.stop.seconds += 3 * 3600
+            room[0] = 50
+
+    rig.broker.stop.on_wait = on_wait
+    logs = rig.run()
+    assert rig.binaries.builds == 1 and rig.broker.committed == 1
+    assert rig.catalog.errors == [] and rig.timeline == ["commit"] and rig.inbox.exists()
+    assert len(rig.broker.stop.waited) == (5 if how == "silent" else 21)
+    assert [e["event"].rsplit(".", 1)[1] for e in logs][-2:-1] == ["wait_over"]
+
+
+@rigs(ITEMS)
+def test_a_step_that_never_started_waits_on_without_a_catalog(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Nothing retries a step that has not started: acked, it would be lost.
+    source = Path(rig.record(rig.catalog)["path"])
+    away = source.with_name("away")
+    source.rename(away)
+    library._remove(rig.inbox)
+    rig.catalog.steps["transcode"] = "not_applicable"
+    broken = _breaks(rig, monkeypatch, 60, errno.ENOTCONN)
+    check = rig.broker.stop.on_wait
+
+    def on_wait(waits: int) -> None:
+        check(waits)
+        if waits == 2:
+            rig.catalog.always["steps"] = 503
+        if not broken[0] and away.exists():
+            del rig.catalog.always["steps"]
+            away.rename(source)
+
+    rig.broker.stop.on_wait = on_wait
+    rig.run()
+    assert len(rig.broker.stop.waited) == 60
+    assert rig.catalog.errors == [] and rig.catalog.rows == 1 and rig.broker.committed == 1
+
+
+@rigs(EXTRAS)
+@pytest.mark.parametrize("state", ["pending", "queued", "transcoding"])
+def test_an_extra_encoded_again_while_it_waits_is_packaged_from_the_new_encode(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, state: str,
+) -> None:
+    room = _full(rig, monkeypatch)
+
+    def on_wait(waits: int) -> None:
+        if waits == 5:
+            rig.catalog.state = state
+            library._remove(rig.inbox)            # the transcoder clears it first
+            room[0] = 50
+
+    rig.broker.stop.on_wait = on_wait
+    rig.run()
+    assert rig.binaries.builds == 1 and rig.broker.committed == 1 and rig.catalog.errors == []
+    _encode_again(rig)
+    rig.catalog.state = "transcoded"
+    rig.broker.messages.append(Message(rig.event(eventId="e2"), 1))
+    rig.run()
+    assert rig.binaries.builds == 2 and rig.catalog.state == "ready" and rig.broker.committed == 2
+
+
 # ------------------------------------------------------------------- the client
 
 @pytest.mark.parametrize("url", ["http://catalog.test\n", "http://catalog.test:80x"])
@@ -309,6 +618,30 @@ def test_a_crash_in_the_deletes_leaves_no_handoff_behind(
     else:
         assert rig.catalog.steps["package"] == "failed"
         assert "transcode the item again" in rig.catalog.errors[0]
+
+
+@rigs(["item-v1", "extra-v1", "extra-v2"])
+@pytest.mark.parametrize("prepared", [False, True])
+def test_a_crash_in_the_delete_of_a_handoff_no_sentinel_names_leaves_none(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, prepared: bool,
+) -> None:
+    # Nothing ends that delete, so what is left must not pass for a handoff.
+    if prepared:
+        (rig.inbox / "prepared.mkv").write_bytes(b"x")
+    real = library._remove
+    gone: list[str] = []
+
+    def remove(path: Path) -> bool:
+        if path == rig.inbox:
+            raise _Killed
+        gone.append(path.name)
+        return real(path)
+
+    with monkeypatch.context() as m:
+        m.setattr(library, "_remove", remove)
+        rig.dies()
+    assert gone == ["prepared.mkv"] * prepared + ["renditions.json"]
+    assert (rig.inbox / "v1.mkv").exists() and library.handoff_id(rig.inbox) is None
 
 
 @rigs(["item-v2"])

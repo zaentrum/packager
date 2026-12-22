@@ -675,15 +675,26 @@ def test_an_extras_language_names_its_first_audio_track(
     assert catalog.writes[-1][2]["status"] == "done"
 
 
-@pytest.mark.parametrize("state", ["transcoded", "packaging", "pending", "queued",
-                                   "transcoding", "failed"])
+@pytest.mark.parametrize("state", ["pending", "queued", "transcoding"])
+@pytest.mark.parametrize("make", [transcoded, retry])
+def test_an_extra_being_encoded_again_waits_for_that_runs_event(
+    monkeypatch: pytest.MonkeyPatch, extra_files, state: str, make,
+) -> None:
+    # The transcoder records its end before it sends the event, so this one
+    # is older than the state. The run to come sends its own.
+    source, _inbox = extra_files
+    broker, calls = run(monkeypatch, [make()], catalog := Catalog(state, path=str(source)))
+    assert calls == [] and catalog.writes == [] and broker.committed == [0]
+
+
+@pytest.mark.parametrize("state", ["transcoded", "packaging", "failed"])
 @pytest.mark.parametrize("make", [transcoded, retry])
 def test_an_extra_not_ready_is_packaged(
     monkeypatch: pytest.MonkeyPatch, extra_files, state: str, make,
 ) -> None:
     # As for an unfinished item: packaging is a run that died (its events
-    # share a partition, so no other run is at work), a retry is what a
-    # retry is for.
+    # share a partition, so no other run is at work). One given up on while
+    # its event waited has no other event to come.
     source, _inbox = extra_files
     catalog = Catalog(state, path=str(source))
     broker, calls = run(monkeypatch, [make()], catalog)

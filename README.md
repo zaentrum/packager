@@ -71,8 +71,9 @@ again for it, and nothing is deleted.
 
 The step that fails is the job's own, `package` or `takein`, and never one
 that is finished already. No end but a recorded `done` deletes a handoff,
-so a retry finds it. `in_progress` is sent once: it is a sign of life, not
-a result.
+so a retry finds it. `in_progress` is a sign of life, not a result: it is
+sent when a run begins, and repeated only while the packager can't work
+([below](#when-the-packager-cant-work)).
 
 A `failed` that meets a 500 for five minutes is followed by an
 `in_progress` whose details say that the failure was not recorded. Once the
@@ -99,13 +100,28 @@ that failed, or whose files are not there, the packager writes a small file
 where runs build (the temporary folder and the package store, or the v2
 work tree's staging folder). Where that fails, the share is gone, read-only
 or full: the event waits, uncommitted, with `packager.not_ready` in the log
-every 30 seconds, and the work starts again once the folder takes a file. So
-does an event whose run met a full disk while less than 10 GiB are free after
-its own files went; with more free, the title was too big for the disk, and
-its step fails. A program missing from the image is waited for in the same
-way. No memory may be one title's doing: it is tried again for five minutes,
-then the step fails. An address in `KATALOG_API_URL` or `OIDC_TOKEN_URL` that
-no call can use stops the packager at its start.
+every 30 seconds, and the work starts again once the folder takes a file. An
+empty mount point is not taken for the share. Only where runs build is
+looked at: with the originals' share alone gone, a title fails with `source
+file missing`.
+
+An event whose run met a full disk waits too, while less than 10 GiB are free
+after its own files went, or less than a twentieth of the disk where that is
+less. With more free, the title was too big for the disk, and its step fails;
+so does the step of one that fills the disk a second time. A program missing
+from the image is waited for in the same way. No memory may be one title's
+doing: it is tried again for five minutes, then the step fails. An address in
+`KATALOG_API_URL` or `OIDC_TOKEN_URL` that no call can use stops the packager
+at its start.
+
+A step that runs is reported `in_progress` again every ten minutes while its
+event waits, so the catalog does not take it for dead after two hours and
+send its event to a second worker. The wait ends, with
+`packager.wait_over` in the log, the event acked, and neither a build nor a
+`failed`, once that report can't be made or the step is no longer this run's
+(it failed, finished or was reset): the catalog retries a step that runs and
+says nothing more. A step that has not started is retried by nobody, so its
+event waits on while the catalog is away.
 
 Each wait is one log event with the title's id and the reason:
 `packager.catalog.unavailable` (a read) or `packager.catalog.unrecorded` (a
@@ -692,9 +708,12 @@ Per event:
    sends `catalog.extra.transcoded` again for an extra past its
    transcode whenever a trigger reaches it again, so this is a duplicate
    of a run that finished; a retry (`"status": "retry"`) is acked with
-   one log line (`packager.extra.retry.already_finished`). Every other
-   state packages, as an unfinished item does, `packaging` included: a
-   run that died.
+   one log line (`packager.extra.retry.already_finished`). One in state
+   `pending`, `queued` or `transcoding` is being encoded again: the event
+   is older than that and is acked (`packager.extra.stale_handover`), and
+   the transcoder sends another when it is done. The other states package:
+   `transcoded`, `packaging` (a run that died) and `failed` (given up on
+   before the event was read; no other event comes).
 3. The package step goes `in_progress`, and the handoff in
    `_inbox/extra-<extraId>/` is read under the unchanged contract
    ([Inputs](#inputs)): its `itemId` is the extraId, and a

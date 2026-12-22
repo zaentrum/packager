@@ -21,9 +21,11 @@ from pathlib import Path
 from .katalog import Refused, Unavailable, Unrecorded
 
 # A disk that ran full is full for every title while it has less than this
-# free after the run's own files are gone. With more, the title was too big
-# for it, and fails.
+# free after the run's own files are gone, or less than a twentieth of it
+# where that is less: a small volume never has more. With more free, the
+# title was too big for it, and fails.
 ROOM_BYTES = 10 * 1024 ** 3
+ROOM_SHARE = 20
 
 _NO_ROOM = (os.strerror(errno.ENOSPC), os.strerror(errno.EDQUOT))
 _NO_MEMORY = (errno.ENOMEM, errno.EAGAIN)
@@ -32,12 +34,14 @@ _NO_MEMORY = (errno.ENOMEM, errno.EAGAIN)
 class NotReady(Unavailable):
     """This packager can't do any title's work now. `still` says why it can't
     yet, None once it can. `limited`: it may be this one title's doing (no
-    memory), so it is not waited for for ever."""
+    memory), so it is not waited for for ever. `full`: a run filled the disk;
+    one that does so again, with room before it, is too big for it."""
 
     def __init__(self, reason: str, still: Callable[[], str | None] = lambda: None, *,
-                 limited: bool = False) -> None:
+                 limited: bool = False, full: bool = False) -> None:
         super().__init__(reason, limited=limited)
         self.still = still
+        self.full = full
 
 
 def _chain(error: BaseException | None) -> Iterator[BaseException]:
@@ -56,16 +60,24 @@ def out_of_memory(error: BaseException) -> bool:
 
 def _unwritable(folders: Iterable[Path], room: int) -> str | None:
     """Why a run can't write what it builds in one of the folders; None when
-    each takes a file and has `room` bytes free."""
+    each takes a file and has `room` bytes free, or its share of a small
+    disk. A folder that is not there is made only beside something else: the
+    mount point of a share that is gone is an empty folder, or none, and one
+    made in it would pass for the share."""
     for folder in folders:
         try:
-            folder.mkdir(parents=True, exist_ok=True)
+            if not folder.exists():
+                if not any(folder.parent.iterdir()):
+                    raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT))
+                folder.mkdir(exist_ok=True)
             with tempfile.TemporaryFile(dir=folder, prefix=".packager-") as f:
                 f.write(b"\0" * 65536)
                 f.flush()
                 os.fsync(f.fileno())      # where a network share says it is full
-            if room and shutil.disk_usage(folder).free < room:
-                return f"{os.strerror(errno.ENOSPC)}: {folder}"
+            if room:
+                disk = shutil.disk_usage(folder)
+                if disk.free < min(room, disk.total // ROOM_SHARE):
+                    return f"{os.strerror(errno.ENOSPC)}: {folder}"
         except OSError as e:
             return f"{e.strerror or type(e).__name__}: {folder}"
     return None
@@ -85,13 +97,16 @@ def check(error: BaseException | None, *folders: Path) -> None:
 
             raise NotReady(f"no program {name}", missing) from error
     full = any(text in str(e) for e in _chain(error) for text in _NO_ROOM)
-    where = (Path(tempfile.gettempdir()), *folders)
 
     def still() -> str | None:
-        return _unwritable(where, ROOM_BYTES if full else 0)
+        try:
+            temporary = Path(tempfile.gettempdir())
+        except OSError as e:              # none of its candidates takes a file
+            return e.strerror or type(e).__name__
+        return _unwritable((temporary, *folders), ROOM_BYTES if full else 0)
 
     if (why := still()) is not None:
-        raise NotReady(why, still) from error
+        raise NotReady(why, still, full=full) from error
 
 
 @contextmanager

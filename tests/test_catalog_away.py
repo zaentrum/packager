@@ -55,9 +55,11 @@ class Stop(threading.Event):
         super().__init__()
         self.waited: list[float | None] = []
         self.on_wait: Callable[[int], None] = lambda _n: None
+        self.seconds = 0.0                   # the loops' clock (worker.clock)
 
     def wait(self, timeout: float | None = None) -> bool:
         self.waited.append(timeout)
+        self.seconds += timeout or 0.0
         if len(self.waited) > 100:
             raise AssertionError("waited for ever")
         self.on_wait(len(self.waited))
@@ -148,6 +150,7 @@ class Catalog:
         self.rows = 0                        # packages recorded (a legacy one replaces its row)
         self.errors: list[str] = []
         self.details: list[str] = []         # what a step in progress says
+        self.heard: list[float] = []         # when it was said to run
         self.posts = 0
         # The next answers of a call, one each; None: as it should be.
         self.answers: dict[str, list[object]] = {}
@@ -208,8 +211,12 @@ class Catalog:
             return httpx.Response(200, json={"packaged": True})
         step, status = path.rsplit("/", 1)[1], body["status"]
         self.steps[step] = status
-        if status == "in_progress" and "details" in body:
-            self.details.append(body["details"])
+        if status == "in_progress":
+            self.heard.append(self.rig.broker.stop.seconds)
+            if self.rig.extra:
+                self.state = "packaging"
+            if "details" in body:
+                self.details.append(body["details"])
         if status != "in_progress":
             self.rig.timeline.append((step, status))
             self.rig.look()
@@ -257,6 +264,7 @@ class Rig:
         if self.takein:
             self.catalog.steps = {"takein": "pending", "transcode": "failed"}
         self.broker = Broker([self.event()], self.timeline)
+        monkeypatch.setattr(worker, "clock", lambda: self.broker.stop.seconds)
         # Whether the handoff was there at each write of a result.
         self.seen: list[bool] = []
 
