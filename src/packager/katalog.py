@@ -100,7 +100,8 @@ class Unavailable(Exception):
 
 class NoToken(Exception):
     """No token can be had, or none that a call can carry, whatever its
-    endpoint says: an outage, as a catalog that is not reached."""
+    endpoint says, or the client is closed: an outage, as a catalog that is
+    not reached."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -614,6 +615,10 @@ class KatalogClient:
     ) -> None:
         self._base = base_url.rstrip("/")
         self._token_url = token_url
+        # An address no call can use stops the start, instead of failing
+        # every title.
+        for url in (self._base, self._token_url):
+            httpx.URL(url)
         self._client_id = client_id
         self._client_secret = client_secret
         self._http = httpx.Client(timeout=timeout_seconds)
@@ -655,7 +660,13 @@ class KatalogClient:
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         url = f"{self._base}{path}"
         for attempt in range(2):
-            resp = self._http.request(method, url, headers=self._headers(), **kwargs)
+            headers = self._headers()
+            try:
+                resp = self._http.request(method, url, headers=headers, **kwargs)
+            except RuntimeError as e:
+                if self._http.is_closed:     # the packager stops: no title's fault
+                    raise NoToken("closed") from e
+                raise
             if resp.status_code == 401 and attempt == 0:
                 # Token revoked or rotated; refresh and retry once.
                 self._token = None
