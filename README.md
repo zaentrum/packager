@@ -21,9 +21,10 @@ catalog carries a `source` block (`codec`, `width`, `height`,
 asset: the transcoder's renditions.json `source`, completed by a probe of
 the original for what it doesn't say (all of it when there is no
 handoff). `manifest.json` on disk keeps no source block. Offsets are committed
-manually only after an item is fully processed, so a crash mid-work
-reprocesses (idempotent via the katalog `(item_id, step)` unique index +
-the finished-step guard).
+manually only after an item is fully processed and the catalog has what
+became of it ([When the catalog is away](#when-the-catalog-is-away)), so a
+crash mid-work reprocesses (idempotent via the katalog `(item_id, step)`
+unique index + the finished-step guard).
 
 Packaging runs on the Kafka poll thread, one item at a time, as in the
 analyzer, and the consumer's `max.poll.interval.ms` is 24 h (librdkafka's
@@ -43,6 +44,46 @@ again, marked `"status": "retry"`. A retry whose step has finished since
 all — is acked with one log line (`packager.retry.already_finished`) and
 nothing else; any other retry packages as usual.
 
+### When the catalog is away
+
+A run ends in this order, each only once the one before it is there: the
+package in its place, the catalog has recorded it
+(`packaging-complete`), the step, the handoff deleted, the message
+committed. This holds for items and extras, on both layouts, and for a
+takein, which has no handoff. A packager that stops or dies between two of
+them goes on at its next start, and the package is recorded once: a v2
+version the catalog has already is neither built nor handed over again, and
+a package-store run makes the same package from the same handoff again, over
+the one row the catalog keeps for it.
+
+What the catalog has not taken is sent until it is. The message stays
+uncommitted, the consumer goes back to it and waits 30 seconds between two
+tries, polling in between, so it stays in its group. Nothing is packaged
+again for it, and nothing is deleted.
+
+| The catalog answers | A read (the record, the steps) | A result (`packaging-complete`, `done`, `failed`) |
+| --- | --- | --- |
+| no answer, no token, 401, 403, 408, 429, 502, 503, 504 | asked again, without end | sent again, without end |
+| 500 | asked again for five minutes in all, then the step fails | the same; a `failed` is sent without end |
+| an answer that can't be read | as a 500 | taken, with a 2xx |
+| 404 | the record: the title is gone, the event is acked; the steps: the step fails | `packaging-complete`: the title is gone, nothing is written; a step: logged. The event is acked |
+| 409 (a stale version), 422 (a broken chain), another 4xx | the step fails | `packaging-complete`: the step fails with the catalog's words; a step: logged. The event is acked |
+
+The step that fails is the job's own, `package` or `takein`, and never one
+that is finished already. No end but a recorded `done` deletes a handoff,
+so a retry finds it. `in_progress` is sent once: it is a sign of life, not
+a result.
+
+Each wait is one log event with the title's id and the reason:
+`packager.catalog.unavailable` (a read) or `packager.catalog.unrecorded` (a
+result), then `packager.catalog.given_up` once the five minutes are over.
+An extra's are `packager.extra.catalog.…`.
+
+A handoff is deleted only when it is the one that was packaged. Where the
+item was encoded again in the meantime, its inbox holds another one, or
+none yet: that stays, and so does the step, for the new run
+(`packager.item.overtaken`).
+
 ## Inputs
 
 The transcoder's handoff in `{PACKAGES_ROOT}/_inbox/{itemId}/` (schema:
@@ -57,9 +98,13 @@ the transcoder README, "Rendition contract"):
   every rung, the audio and the subtitles carry identical timestamps for
   identical frames.
 - only `prepared.mkv` (an older transcoder) — one rung, as before.
-- nothing — the original source, one rung, as before.
+- nothing — the original source, one rung, as before; but never while the
+  item's `transcode` step says `done`. Its handoff is gone then, the
+  original would replace the renditions encoded for the title, and the
+  step fails.
 
-The handoff is deleted after a successful package.
+The handoff is deleted once the catalog has recorded the package and the
+step.
 
 **Made from the title's file.** `renditions.json` names the file the
 transcoder read by its size and quick hash (`source.sizeBytes`,
@@ -628,10 +673,11 @@ Per event:
    own tag, as a title's track languages are: a trailer's file often says
    `und`, and one registered as `zxx` has no dialogue.
 4. `POST /api/extras/{id}/packaging-complete` with the manifest and the
-   source block. Only once the catalog has taken it is the step `done`
-   and the handoff removed. When the catalog refuses it, the step fails,
-   unlike an item's, which is done regardless: only the catalog's word
-   makes an extra playable, so its retry runs the chain again. A record
+   source block. Only once the catalog has taken it is the step `done`,
+   and only then is the handoff removed, as for an item
+   ([When the catalog is away](#when-the-catalog-is-away)). When the
+   catalog refuses it, the step fails: only the catalog's word makes an
+   extra playable, so its retry runs the chain again. A record
    without a parent or a path, a handoff that can't be read and a file
    that is gone fail the step without a run.
 
@@ -736,7 +782,8 @@ one step, so a reader sees all of it or nothing. A run:
 
 1. removes what an earlier run of the version left in its staging folder
    (an original in it goes back to its arrival first, below) and writes
-   the sentinel `.packaging` (`{startedAt, pid, host}`);
+   the sentinel `.packaging` (`{startedAt, pid, host}`, and for a version
+   `mode`, `sourceId` and `handoff`: what the run works from);
 2. builds the package in `version/`, as above (`hls/`, `subs/`,
    `trickplay/`);
 3. unless the source is recorded already, builds `source/`: the
@@ -806,7 +853,12 @@ renames finds the source in place and builds only the version. A version
 folder already in place and whole is the work of a run whose handover was
 lost: the next run hands it over again as it is, without building
 anything — with the original's new place, for an establish or a takein,
-though the record still names its arrival. An add that died between its
+though the record still names its arrival. Where the item was encoded
+again since that run (the sentinel names another handoff, or the handoff is
+newer than the version), the version is handed over as it is, and the next
+one is built from the new handoff in the same run. A run that died once the
+catalog had recorded its version is found by its staging folder: the step is
+written, where it is not yet, and what that run left is deleted. An add that died between its
 renames is completed from what it left in staging, when that is the rest
 of its package and the chain then holds. Nothing in the record is ever
 written over: a version or extra folder that is there but not whole fails
