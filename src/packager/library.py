@@ -174,12 +174,15 @@ def _run(lib: ItemLibrary, handoff: str | None) -> dict[str, Any]:
 def run_of(staging_dir: Path) -> dict[str, Any] | None:
     """What the run whose staging folder this is worked from ({mode,
     sourceId, handoff}, as its sentinel keeps it); None when it is gone,
-    can't be read or doesn't say (an older packager's)."""
+    can't be read or doesn't say (an older packager's, or a run that could
+    not read its handoff: UNREADABLE is no handoff to compare with)."""
     try:
         doc = json.loads((staging_dir / SENTINEL).read_bytes())
     except (OSError, ValueError):
         return None
-    return doc if isinstance(doc, dict) and "handoff" in doc else None
+    if not isinstance(doc, dict) or doc.get("handoff", UNREADABLE) == UNREADABLE:
+        return None
+    return doc
 
 
 def recorded_run(lib: ItemLibrary, handoff: str | None) -> Path | None:
@@ -221,6 +224,15 @@ def of_older_handoff(lib: ItemLibrary, inbox: Path | None, handoff: str | None) 
         return _handoff_file(inbox).stat().st_mtime_ns > complete
     except OSError:
         return False
+
+
+def packaged_handoff(lib: ItemLibrary, handoff: str | None) -> str | None:
+    """`handoff` where the run that built the version in place says it is
+    the one it packaged; else UNREADABLE, which is never deleted
+    (drop_handoff). The times (of_older_handoff) don't say that: one no
+    newer than the version may still have been written while it was built."""
+    run = run_of(Path(lib.build.staging_dir))
+    return handoff if run is not None and run["handoff"] == handoff else UNREADABLE
 
 
 def remove_staging(staging_dir: Path) -> None:
@@ -1342,11 +1354,15 @@ def drop_handoff(inbox: Path | None, handoff: str | None) -> None:
     """Remove the handoff a run packaged, once the catalog has recorded the
     package and the step: the one it read (its handoff_id) and no other. An
     inbox that holds another by now, or none (the transcoder empties it, and
-    writes renditions.json last), is a newer encode's, and stays. Best
-    effort: the transcoder empties an inbox before it writes to it."""
-    if inbox is None or handoff in (None, UNREADABLE):
+    writes renditions.json last), is a newer encode's, and stays. So does
+    one that nothing says was packaged (UNREADABLE). Best effort: the
+    transcoder empties an inbox before it writes to it."""
+    if inbox is None or handoff is None:
         return
-    if handoff_id(inbox) != handoff:
+    if handoff == UNREADABLE:
+        log.warning("packager.inbox.kept", dir=str(inbox),
+                    why="nothing says it is the handoff that was packaged")
+    elif handoff_id(inbox) != handoff:
         log.warning("packager.inbox.kept", dir=str(inbox), why="not the handoff that was packaged")
     elif not _remove(inbox):
         log.warning("packager.inbox.cleanup_failed", dir=str(inbox))

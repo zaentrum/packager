@@ -79,7 +79,8 @@ Each wait is one log event with the title's id and the reason:
 result), then `packager.catalog.given_up` once the five minutes are over.
 An extra's are `packager.extra.catalog.…`.
 
-A handoff is deleted only when it is the one that was packaged. Where the
+A handoff is deleted only when it is known to be the one that was packaged;
+one that can't be told stays, with a log line (`packager.inbox.kept`). Where the
 item was encoded again in the meantime, its inbox holds another one, or
 none yet: that stays, and so does the step, for the new run
 (`packager.item.overtaken`).
@@ -855,9 +856,11 @@ folder already in place and whole is the work of a run whose handover was
 lost: the next run hands it over again as it is, without building
 anything — with the original's new place, for an establish or a takein,
 though the record still names its arrival. Where the item was encoded
-again since that run (the sentinel names another handoff, or the handoff is
-newer than the version), the version is handed over as it is, and the next
-one is built from the new handoff in the same run. A run that died once the
+again since that run (the sentinel names another handoff or, where it is gone
+or could not name one, the handoff is newer than the version), the version is
+handed over as it is, and the next one is built from the new handoff in the
+same run. A handoff that is no newer and that no sentinel names stays in its
+inbox (`packager.inbox.kept`): nothing says that it was packaged. A run that died once the
 catalog had recorded its version is found by its staging folder: the step is
 written, where it is not yet, and what that run left is deleted. An add that died between its
 renames is completed from what it left in staging, when that is the rest

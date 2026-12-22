@@ -612,10 +612,12 @@ def _process_library(
     payload = library.version_payload(
         lib, placed, _source_block(inputs, str(placed.original or original)))
     details = _details(placed.package, seconds, placed.stereo)
-    older = library.of_older_handoff(lib, inbox, handoff)
+    # Only one that was there already can be: this run's own is of this handoff.
+    older = placed.reported_again and library.of_older_handoff(lib, inbox, handoff)
+    packaged = library.packaged_handoff(lib, handoff)
 
     def finish(handed: Handover) -> None:
-        library.finish(lib.build.staging_dir, inbox, handoff)
+        library.finish(lib.build.staging_dir, inbox, packaged)
         log.info("packager.item.done", item_id=item.id, title=item.title, seconds=seconds,
                  version_id=lib.build.version_id, package_id=placed.package.get("packageId"),
                  reported_again=placed.reported_again or None, details=details,
