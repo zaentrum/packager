@@ -1337,26 +1337,30 @@ def extra_payload(
 def finish(staging_dir: str, inbox: Path | None = None, handoff: str | None = None) -> None:
     """Once the catalog has recorded the package and the step: the run's
     staging folder (its sentinel is all that is left there) and the
-    transcoder's handoff go (drop_handoff). Best effort. The sentinel goes
-    first, by itself: in a folder that can't be removed it would pass the
-    next run asked for, of the same handoff or of none, for this one
-    (recorded_run), and nothing would be packaged."""
+    transcoder's handoff go (drop_handoff). Best effort. The handoff goes
+    first: while the sentinel names it, the next start ends what a crash cut
+    short (worker._finish_deleting). Then the sentinel, by itself: in a
+    folder that can't be removed it would pass the next run asked for, of
+    the same handoff or of none, for this one (recorded_run), and nothing
+    would be packaged."""
+    drop_handoff(inbox, handoff, named=run_of(Path(staging_dir)) is not None)
     sentinel = Path(staging_dir) / SENTINEL
     try:
         sentinel.unlink(missing_ok=True)
     except OSError as e:
         log.warning("packager.staging.sentinel_left", dir=str(staging_dir), error=str(e)[:200])
     remove_staging(Path(staging_dir))
-    drop_handoff(inbox, handoff)
 
 
-def drop_handoff(inbox: Path | None, handoff: str | None) -> None:
+def drop_handoff(inbox: Path | None, handoff: str | None, *, named: bool = False) -> None:
     """Remove the handoff a run packaged, once the catalog has recorded the
     package and the step: the one it read (its handoff_id) and no other. An
     inbox that holds another by now, or none (the transcoder empties it, and
     writes renditions.json last), is a newer encode's, and stays. So does
     one that nothing says was packaged (UNREADABLE). Best effort: the
-    transcoder empties an inbox before it writes to it."""
+    transcoder empties an inbox before it writes to it. `named`: a sentinel
+    names the handoff, so the file that tells which it is goes last, and a
+    crash in between leaves an inbox the next start still knows."""
     if inbox is None or handoff is None:
         return
     if handoff == UNREADABLE:
@@ -1364,8 +1368,23 @@ def drop_handoff(inbox: Path | None, handoff: str | None) -> None:
                     why="nothing says it is the handoff that was packaged")
     elif handoff_id(inbox) != handoff:
         log.warning("packager.inbox.kept", dir=str(inbox), why="not the handoff that was packaged")
-    elif not _remove(inbox):
+    elif not (_remove_named(inbox) if named else _remove(inbox)):
         log.warning("packager.inbox.cleanup_failed", dir=str(inbox))
+
+
+def _remove_named(inbox: Path) -> bool:
+    """Remove an inbox, the file that tells which handoff it is last. That
+    one goes even where another can't: a handoff that lacks a rendition must
+    not be packaged again as a whole one."""
+    last = _handoff_file(inbox)
+    try:
+        beside = [p for p in inbox.iterdir() if p != last]
+    except OSError as e:
+        log.warning("packager.remove_failed", path=str(inbox), error=str(e)[:200])
+        return False
+    for path in (*beside, last):
+        _remove(path)
+    return _remove(inbox)
 
 
 # ---------------------------------------------------------------- inputs
