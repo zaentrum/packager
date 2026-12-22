@@ -583,7 +583,12 @@ def test_a_record_without_a_library_block_packages_as_before(
     monkeypatch.setattr(pk, "PACKAGES_ROOT", share.lib / "packages")
     legacy: list[dict] = []
     catalog = Catalog()
-    catalog.packaging_complete = lambda _id, manifest: legacy.append(manifest)  # type: ignore
+
+    def packaging_complete(_id: str, manifest: dict) -> Handover:
+        legacy.append(manifest)
+        return Handover(True, 200, {}, None)
+
+    catalog.packaging_complete = packaging_complete  # type: ignore[assignment]
     record = share.record()
     del record["library"]
     run(record, catalog)
