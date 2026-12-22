@@ -169,6 +169,7 @@ def test_subtitle_file_entries_follow_the_sources_own_tracks(
         {"path": str(folder / "a.de.ass"), "language": "ger"},
     ], folder / "a.mkv")
     subs = tmp_path / "stage" / "subs"
+    subs.parent.mkdir()                                   # a run's staging folder
     work = tmp_path / "work"
     work.mkdir()
     entries = pk._convert_subtitle_files(files, subs, work, first=2, visible_indices={2, 3, 6})
@@ -229,6 +230,7 @@ def test_a_subtitle_file_that_is_a_script_keeps_it_beside_its_webvtt_copy(
     files = pk._subtitle_files([{"path": str(folder / name), "language": languages[name[2:4]]}
                                 for name in bodies], folder / "a.mkv")
     subs, work = tmp_path / "stage" / "subs", tmp_path / "work"
+    subs.parent.mkdir()                                   # a run's staging folder
     work.mkdir()
     entries = pk._convert_subtitle_files(files, subs, work, first=1)
     assert [(e["id"], e["path"], e["format"], e.get("styled")) for e in entries] == [
