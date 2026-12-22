@@ -195,6 +195,9 @@ class Result:
             if e.failure:
                 raise
             raise Unrecorded(e.reason, self, failure=False, limited=e.limited) from e
+        except NotReady as e:     # what is left can't be done yet
+            e.then = self
+            raise
         self._finish(self._handed)
 
 
@@ -289,6 +292,8 @@ class Messages:
             # tried, until the machine can do it.
             log.error(f"{self._event}.not_ready", **ids, reason=e.reason)
             self._not_ready[place] = _Wait(e, clock())
+            if e.then is not None:
+                self._owed[place] = e.then
             self._again(msg)
             return
         except Unavailable as e:
@@ -320,8 +325,8 @@ class Messages:
         one a step the catalog has as running is given up: it retries that
         once it is silent. One it may not have as running waits on: a first
         event's step is retried only once it runs."""
-        if place in self._owed:              # only its failure is left to send
-            return None
+        if place in self._owed and wait.error.then is None:
+            return None                      # only its failure is left to send
         now = clock()
         silent = now - wait.heard
         if wait.word is not None and silent < REPORT_SECONDS:
@@ -554,6 +559,7 @@ def _package_one(
         log.warning("packager.item.bad_handoff", item_id=item.id, error=str(e))
         client.upsert_step(item.id, "failed", error=f"transcoder handoff: {e}"[:500])
         return
+    library.check_seen(inputs, inbox, {inbox: handoff})
     if inputs.kind == "original" and client.get_steps(item.id).get(TRANSCODE_STEP) == "done":
         # Its handoff is gone: the original would be packaged over the
         # renditions that were encoded for it.
@@ -704,11 +710,13 @@ def _item_result(
         log.error("packager.item.step_refused", item_id=item_id, step=step)
         return False
 
+    away = "the inbox's folder is not there: is the share away?"
+
     def overtaken() -> bool:
         again = library.encoded_again(handoffs or {})
         if again is None:      # nothing is known: the message waits (Result)
-            raise Unrecorded("the inbox's folder is not there: is the share away?", overtaken,
-                             failure=False)
+            raise NotReady(away, lambda: away if library.encoded_again(handoffs or {}) is None
+                           else None)
         if again:
             log.warning("packager.item.overtaken", item_id=item_id)
         return again
@@ -758,6 +766,7 @@ def _process_library(
         log.warning("packager.item.bad_handoff", item_id=item.id, error=str(e))
         client.upsert_step(item.id, "failed", error=f"transcoder handoff: {e}"[:500])
         return
+    library.check_seen(inputs, inbox, handoffs)
     handoff = handoffs[inbox] if inbox is not None else None
     if (recorded := library.recorded_run(lib, handoff)) is not None:
         _finish_recorded(item, client, recorded, inbox, handoffs)

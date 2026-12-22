@@ -7,20 +7,25 @@ On the rig of test_catalog_away.py: both loops, both layouts."""
 
 from __future__ import annotations
 
+import builtins
 import errno
+import io
 import json
 import os
 import shutil
+import threading
 from collections.abc import Callable
 from functools import partial
+from itertools import pairwise
 from pathlib import Path
 
 import httpx
 import pytest
-from test_catalog_away import ALL, BASE, ITEMS, Message, Rig
-from test_library_flow import ITEM, VERSION, Binaries, Share, _Killed
+from structlog.testing import capture_logs
+from test_catalog_away import ALL, BASE, EXTRA, ITEMS, PACKAGES, Message, Rig
+from test_library_flow import ITEM, VERSION, Binaries, Share, _handoff, _Killed
 
-from packager import library, worker
+from packager import library, machine, worker
 from packager import packager as pk
 from packager.katalog import ClaimedItem, KatalogClient
 
@@ -150,12 +155,23 @@ def test_a_file_not_there_for_one_look_is_looked_for_again(
     _went_well(rig)
 
 
+@pytest.mark.parametrize("unseen", ["by the run's inputs", "from the start on"])
 @pytest.mark.parametrize("job", ITEMS)
 def test_a_handoff_not_there_for_one_look_is_looked_for_again(
-    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    job: str, unseen: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rig = _rig(job, tmp_path, monkeypatch)
     looks: list[Path] = []
+    if unseen == "from the start on":       # the share away for longer than one look
+        identify, missed = library.handoff_id, []
+
+        def handoff_id(inbox: Path) -> str | None:
+            if inbox == rig.inbox and not missed:
+                missed.append(inbox)
+                return None
+            return identify(inbox)
+
+        monkeypatch.setattr(library, "handoff_id", handoff_id)
     if rig.v2:
         real = library.has_handoff
 
@@ -339,30 +355,34 @@ def test_the_sweep_takes_a_staging_folder_nothing_needs(
     assert not rig.share.staging.exists()
 
 
+@pytest.mark.parametrize("unread", ["the version folder", "the staged .complete"])
 def test_the_sweep_keeps_what_it_cannot_tell_about(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    unread: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rig = _rig("add-v2", tmp_path, monkeypatch)
     _killed_in_the_move(rig, "hls")
-    real = os.listdir
+    name, target = ("listdir", rig.share.version_dir) if unread == "the version folder" \
+        else ("stat", rig.share.staging / "version" / library.COMPLETE)
+    real = getattr(os, name)
 
-    def listdir(path="."):
-        if Path(path) == rig.share.version_dir:
+    def fails(path=".", **kwargs):
+        if isinstance(path, str | os.PathLike) and Path(path) == target:
             raise OSError(errno.EIO, os.strerror(errno.EIO))
-        return real(path)
+        return real(path, **kwargs)
 
-    monkeypatch.setattr(os, "listdir", listdir)
-    _a_day_later(rig)
+    with monkeypatch.context() as hooks:
+        hooks.setattr(os, name, fails)
+        _a_day_later(rig)
     assert (rig.share.staging / "version" / library.COMPLETE).is_file()
 
 
 # ------------------------- 3: the store's share lost before the step
 
 def _lost_after_the_record(
-    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, back_at: int = 3,
 ) -> None:
     """Take the share away as soon as the catalog has answered for the
-    package; it is back at the third wait."""
+    package; it is back at the `back_at`-th wait."""
     away = tmp_path / "away"
 
     def lost(real):
@@ -381,7 +401,7 @@ def _lost_after_the_record(
     def on_wait(waits: int) -> None:
         assert rig.broker.committed == 0 and list(rig.share.lib.iterdir()) == []
         assert rig.catalog.steps.get("package") != "done"
-        if waits == 3:
+        if waits == back_at:
             rig.share.lib.rmdir()
             away.rename(rig.share.lib)
 
@@ -430,3 +450,314 @@ def test_a_handoff_not_there_for_one_look_before_the_step_is_no_new_encode(
     rig.run()
     assert answered
     rig.ended_well()
+
+
+@pytest.mark.parametrize("job", ITEMS)
+def test_the_wait_before_the_step_is_reported_like_any_other(
+    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(job, tmp_path, monkeypatch)
+    waits = int(2.5 * worker.REPORT_SECONDS / worker.CATALOG_PAUSE_SECONDS)
+    _lost_after_the_record(rig, tmp_path, monkeypatch, back_at=waits)
+    rig.run()
+    assert len(rig.broker.stop.waited) == waits
+    said = [at for at in rig.catalog.heard if at]        # but for the run's own start
+    gaps = [later - sooner for sooner, later in pairwise(said)]
+    assert len(gaps) == 2
+    assert all(0 <= gap - worker.REPORT_SECONDS <= worker.CATALOG_PAUSE_SECONDS for gap in gaps)
+    rig.ended_well()
+    assert rig.catalog.posts == 1
+
+
+# ------------------------------------------ one look at the share that fails
+
+def _fails(number: int, path: object) -> OSError:
+    return OSError(number, os.strerror(number), str(path))
+
+
+class Looks:
+    """The looks a run takes at the parts of an add and the folders they lie in,
+    counted; the at-th fails with `number` (ENOENT: an empty mount point where
+    the share was)."""
+
+    def __init__(self, mp: pytest.MonkeyPatch, rig: Rig, at: int, number: int) -> None:
+        self.n, self.at, self.number = 0, at, number
+        self.folders = (rig.share.staging, rig.share.staging / "version", rig.share.version_dir)
+        for name in ("stat", "lstat", "scandir", "listdir"):
+            mp.setattr(os, name, self._counted(getattr(os, name)))
+        real = io.open
+
+        def opened(path, mode="r", *args, **kwargs):
+            if "r" in mode:
+                self._look(path)
+            return real(path, mode, *args, **kwargs)
+
+        mp.setattr(io, "open", opened)
+        mp.setattr(builtins, "open", opened)
+
+    def _look(self, path: object) -> None:
+        if isinstance(path, str | os.PathLike) \
+                and (Path(path) in self.folders or Path(path).parent in self.folders):
+            self.n += 1
+            if self.n == self.at:
+                raise _fails(self.number, path)
+
+    def _counted(self, real):
+        def look(path=".", *args, **kwargs):
+            self._look(path)
+            return real(path, *args, **kwargs)
+
+        return look
+
+
+@pytest.mark.parametrize("number", [errno.ENOENT, errno.ESTALE, errno.EIO],
+                         ids=["gone", "stale", "io"])
+@pytest.mark.parametrize("met_by", ["the start a day later", "the run"])
+def test_one_look_that_fails_loses_nothing_of_a_package_half_added(
+    met_by: str, number: int, tmp_path: Path,
+) -> None:
+    def run(at: int) -> int:
+        folder = tmp_path / str(at)
+        with pytest.MonkeyPatch.context() as mp:
+            rig = _rig("add-v2", folder, mp)
+            _killed_in_the_move(rig, "hls")
+            with pytest.MonkeyPatch.context() as hooks:
+                looks = Looks(hooks, rig, at, number)
+                if met_by == "the run":
+                    rig.run()
+                else:
+                    _a_day_later(rig)
+            # Whatever that look met, the rest is there for the next try.
+            _a_day_later(rig)
+            rig.catalog.errors.clear()
+            rig.broker.messages.append(Message(rig.event(), len(rig.broker.messages)))
+            rig.run()
+            assert rig.catalog.errors == [] and rig.package_whole(), at
+            assert rig.binaries.builds == 1, at           # completed, not built again
+        shutil.rmtree(folder)
+        return looks.n
+
+    for at in range(1, run(0) + 1):
+        run(at)
+
+
+def test_an_add_that_fails_keeps_its_rest_where_the_version_folder_cannot_be_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig("add-v2", tmp_path, monkeypatch)
+    rename, listdir, broken = os.rename, os.listdir, []
+
+    def renames(src, dst, *args, **kwargs):
+        """The move fails at the chain, and so does moving it back."""
+        if Path(dst) == rig.share.version_dir / library.SUMS \
+                or (broken and Path(src).is_relative_to(rig.share.version_dir)):
+            broken.append(dst)
+            raise _fails(errno.EIO, dst)
+        return rename(src, dst, *args, **kwargs)
+
+    def lists(path="."):
+        if broken and Path(path) == rig.share.version_dir:
+            raise _fails(errno.EIO, path)
+        return listdir(path)
+
+    with monkeypatch.context() as hooks:
+        hooks.setattr(os, "rename", renames)
+        hooks.setattr(os, "listdir", lists)
+        rig.run()
+    assert len(broken) > 1 and len(rig.catalog.errors) == 1
+    assert (rig.share.staging / "version" / library.COMPLETE).is_file()
+    rig.catalog.errors.clear()
+    rig.broker.messages.append(Message(rig.event(), len(rig.broker.messages)))
+    rig.run()
+    assert rig.catalog.errors == [] and rig.package_whole() and rig.binaries.builds == 1
+
+
+def test_a_listing_of_the_staged_rest_that_misses_once_is_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig("add-v2", tmp_path, monkeypatch)
+    _killed_in_the_move(rig, "hls")
+    real, missed = os.listdir, []
+
+    def listdir(path="."):
+        if Path(path) == rig.share.staging / "version" and not missed:
+            missed.append(path)
+            raise _fails(errno.ENOENT, path)
+        return real(path)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    rig.run()
+    assert missed and len(rig.broker.stop.waited) == 1
+    _went_well(rig)
+    assert rig.binaries.builds == 1
+
+
+@pytest.mark.parametrize("said", [None, "", 1, {}], ids=["null", "empty", "number", "object"])
+def test_a_version_folder_that_is_no_path_stops_no_sweep(
+    said: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig("add-v2", tmp_path, monkeypatch)
+    _killed_in_the_move(rig, "hls")
+    note = rig.share.staging / pk.SENTINEL
+    note.write_text(json.dumps({**json.loads(note.read_text()), "versionDir": said}))
+    other = rig.share.staging.parent / "a-dead-run"
+    other.mkdir()
+    with capture_logs() as logs:
+        _a_day_later(rig)
+    assert (rig.share.staging / "version" / library.COMPLETE).is_file() and not other.exists()
+    assert [line["dir"] for line in logs if line["event"] == "packager.sweep.half_added"] \
+        == [str(rig.share.staging)]
+
+
+@pytest.mark.parametrize("job", PACKAGES)
+def test_one_missed_look_at_the_handoff_at_the_start_is_no_new_encode(
+    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(job, tmp_path, monkeypatch)
+    real, missed = Path.stat, []
+
+    def stat(path: Path, **kwargs):
+        if path == rig.inbox / "renditions.json" and not missed:
+            missed.append(path)
+            raise _fails(errno.ENOENT, path)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    rig.run()
+    assert missed and rig.broker.stop.waited == []
+    rig.ended_well()
+
+
+def _rungs(rig: Rig) -> int:
+    if rig.extra:
+        root = rig.x.extra_dir if rig.v2 else pk._item_root(EXTRA, "extra")
+    else:
+        root = rig.share.version_dir if rig.v2 else pk._item_root(ITEM, "movie")
+    listed = json.loads((root / ("package.json" if rig.v2 else "manifest.json")).read_text())
+    return len(listed["renditions"]["video"])
+
+
+@pytest.mark.parametrize("beside", ["the list alone", "an older prepared.mkv beside it"])
+@pytest.mark.parametrize("job", PACKAGES)
+def test_a_list_that_was_seen_and_is_then_not_there_is_waited_for(
+    job: str, beside: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(job, tmp_path, monkeypatch)
+    if beside != "the list alone":
+        (rig.inbox / "prepared.mkv").write_bytes(b"x")
+    real, missed = Path.exists, []
+
+    def exists(path: Path) -> bool:
+        if path == rig.inbox / "renditions.json" and not missed:
+            missed.append(path)
+            return False
+        return real(path)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    rig.run()
+    assert missed and len(rig.broker.stop.waited) == 1
+    assert _rungs(rig) == 2          # by the list: not the original, not another file
+    rig.ended_well()
+
+
+@pytest.mark.parametrize("stored", ["made from another file", "made from the same file"])
+def test_the_records_handoff_missed_once_is_not_replaced_by_the_package_stores(
+    stored: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig("item-v2", tmp_path, monkeypatch)
+    legacy = rig.share.legacy_inbox / ITEM
+    _handoff(legacy, {"sizeBytes": 1} if stored == "made from another file" else None)
+    real, missed = library.has_handoff, []
+
+    def has_handoff(inbox: Path) -> bool:
+        if inbox == rig.inbox and not missed:
+            missed.append(inbox)
+            return False
+        return real(inbox)
+
+    monkeypatch.setattr(library, "has_handoff", has_handoff)
+    rig.run()
+    assert missed and len(rig.broker.stop.waited) == 1
+    rig.ended_well()
+    assert legacy.is_dir()
+
+
+def test_a_stale_look_at_an_inbox_that_never_was_keeps_nothing_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig("item-v2", tmp_path, monkeypatch)
+    assert not rig.share.legacy_inbox.exists()      # a store that never had a v1 handoff
+    real, met = Path.stat, []
+
+    def stat(path: Path, **kwargs):
+        if path == rig.share.legacy_inbox / ITEM / "prepared.mkv" and not met:
+            met.append(path)
+            raise _fails(errno.ESTALE, path)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    rig.run()
+    assert met and rig.broker.stop.waited == []
+    rig.ended_well()
+
+
+# -------------------------------------- the start's sweep and a run at once
+
+def test_a_file_a_removal_names_is_no_missing_program(tmp_path: Path) -> None:
+    gone = FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), "seg-00001.m4s")
+    machine.check(gone, tmp_path)                    # raises nothing to wait for
+
+
+@pytest.mark.parametrize("job", ITEMS)
+def test_the_start_and_a_run_remove_the_same_old_staging_folder_at_once(
+    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(job, tmp_path, monkeypatch)
+    stage = rig.share.staging if rig.v2 else pk._item_root(ITEM, "movie") / pk.STAGING_DIR
+    (stage / "version" / "hls").mkdir(parents=True)        # a run that died long ago
+    (stage / "version" / "hls" / "seg-00001.m4s").write_bytes(b"x")
+    (stage / pk.SENTINEL).write_text("{}")
+    os.utime(stage / pk.SENTINEL, (0, 0))
+    unlink, met = os.unlink, []
+
+    def sweeps() -> None:
+        pk.sweep_leftovers(0, stale_after_seconds=600)
+        library.sweep_staging(rig.share.work, stale_after_seconds=600)
+
+    def at_once(path, *args, **kwargs):
+        # The run is about to remove the sentinel: by it the sweep still sees
+        # an old folder, and removes all of it under the run's hands.
+        if path == pk.SENTINEL and not met \
+                and threading.current_thread() is threading.main_thread():
+            met.append(path)
+            start = threading.Thread(target=sweeps)
+            start.start()
+            start.join()
+            assert not stage.exists()
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", at_once)
+    rig.run()
+    assert met and rig.broker.stop.waited == [] and rig.catalog.errors == []
+    rig.ended_well()
+
+
+# ----------------------------------------------- what else stands for a wait
+
+@pytest.mark.parametrize("number", [errno.ESTALE, errno.ENOTCONN], ids=["stale", "not-connected"])
+@pytest.mark.parametrize("job", ITEMS)
+def test_a_handle_the_share_no_longer_knows_fails_no_title(
+    job: str, number: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(job, tmp_path, monkeypatch)
+    met: list[int] = []
+
+    def fails(*_args, **_kwargs):
+        if not met:
+            met.append(number)
+            raise _fails(number, rig.share.lib / "a-file-that-is-not-there")
+
+    rig.binaries.hooks.append(fails)
+    rig.run()
+    assert met and len(rig.broker.stop.waited) == 1
+    _went_well(rig)

@@ -208,6 +208,7 @@ def _package_one_extra(
         log.warning("packager.extra.bad_handoff", extra_id=extra.id, error=str(e))
         client.upsert_extra_step(extra.id, "failed", error=f"transcoder handoff: {e}"[:500])
         return
+    library.check_seen(inputs, inbox, {inbox: handoff})
     effective_path = str(inputs.primary.path)
     log.info(
         "packager.extra.start",
@@ -318,6 +319,7 @@ def _process_extra_library(
         log.warning("packager.extra.bad_handoff", extra_id=extra.id, error=str(e))
         client.upsert_extra_step(extra.id, "failed", error=f"transcoder handoff: {e}"[:500])
         return
+    library.check_seen(inputs, inbox, handoffs)
     # A stale handoff was passed over: the extra's own file goes into the
     # package only if it needs no renditions of its own.
     if inputs.passed_over and os.path.exists(extra.path) \

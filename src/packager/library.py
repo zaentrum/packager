@@ -86,7 +86,7 @@ from .katalog import (
     ExtraLibrary,
     ItemLibrary,
 )
-from .machine import make_below, make_folder
+from .machine import NotReady, make_below, make_folder
 from .packager import (
     _SUBTITLE_FILE_MAX_BYTES,
     SENTINEL,
@@ -95,6 +95,7 @@ from .packager import (
     PackageOptions,
     StereoLoudness,
     _remove,
+    _rmtree,
     _started_before,
     _subdirs,
     _subtitle_files,
@@ -166,7 +167,7 @@ def open_staging(staging_dir: Path, run: dict[str, Any] | None = None) -> None:
     if os.path.lexists(staging_dir):
         if not releasable(staging_dir):
             raise PackageError(kept(staging_dir))
-        shutil.rmtree(staging_dir)
+        _rmtree(staging_dir)
     work_root = staging_dir.parents[1]      # <workRoot>/staging/<version or extra>
     make_folder(work_root)                  # a new volume has none yet
     make_below(work_root, staging_dir)
@@ -297,7 +298,9 @@ def sweep_staging(work_root: Path, stale_after_seconds: float = STALE_STAGING_SE
     for entry in entries:
         if not (_started_before(entry, cutoff) and releasable(entry)):
             continue
-        if half_added(entry):
+        # Two looks must both find nothing to keep before anything goes: one
+        # may be of a share that was away for it.
+        if half_added(entry) or half_added(entry):
             log.warning("packager.sweep.half_added", dir=str(entry))
         elif _remove(entry):
             log.info("packager.sweep.dead_staging", dir=str(entry))
@@ -312,8 +315,9 @@ def half_added(staging_dir: Path) -> bool:
     renames have begun to move into its version folder, which only the next
     run of that version completes (_complete_add): it still holds .complete,
     renamed last, and the version folder its sentinel names holds part of a
-    package and no .complete, or can't be listed. A sentinel that names none
-    (an older packager's) says it by hls/, renamed first, being gone."""
+    package, or can't be listed. A sentinel that names none (an older
+    packager's) says it by hls/, renamed first, being gone; one whose
+    versionDir is no path says nothing, and its folder is kept."""
     staged = staging_dir / "version"
     try:
         os.stat(staged / COMPLETE)
@@ -325,14 +329,14 @@ def half_added(staging_dir: Path) -> bool:
         vdir = json.loads((staging_dir / SENTINEL).read_bytes())["versionDir"]
     except (OSError, ValueError, TypeError, KeyError):
         return not os.path.lexists(staged / "hls")
+    if not isinstance(vdir, str) or not vdir:
+        return True
     try:
-        os.listdir(vdir)
+        return bool(_package_parts(Path(vdir)))
     except FileNotFoundError:
         return False              # no version folder: nothing to complete
     except OSError:
         return True
-    parts = _package_parts(Path(vdir))
-    return bool(parts) and COMPLETE not in parts
 
 
 def releasable(staging_dir: Path) -> bool:
@@ -842,9 +846,13 @@ def _add_package(
         note_missing(staging, built.missing)
         _add_into(vstage, vdir, version, _package_parts(vstage))
     except Exception:
-        if _package_parts(vdir):
+        try:
+            left = _package_parts(vdir)
+        except OSError as e:          # not known to be empty: the rest stays
+            left = [f"(can't be listed: {str(e)[:200]})"]
+        if left:
             log.error("packager.library.add_unfinished", item_id=item.id, version_id=vid,
-                      parts=_package_parts(vdir), staging=str(staging))
+                      parts=left, staging=str(staging))
         else:
             remove_staging(staging)
         raise
@@ -895,8 +903,10 @@ def _package_parts(folder: Path) -> list[str]:
     """What of a package a folder holds: its folders, then its chain, in
     the order an add renames them. A subs/ that holds only the subtitles
     the catalog attached to the version, or nothing, is none of it
-    (_attached_only)."""
-    return [n for n in (*rec.PACKAGE_DIRS, *CHAIN) if os.path.lexists(folder / n)
+    (_attached_only). By one listing: raises OSError where the folder can't
+    be listed, which is not to say that it holds nothing."""
+    there = set(os.listdir(folder))
+    return [n for n in (*rec.PACKAGE_DIRS, *CHAIN) if n in there
             and not (n == SUBS and _attached_only(folder / n))]
 
 
@@ -978,7 +988,12 @@ def _complete_add(item: ClaimedItem, lib: ItemLibrary, version: bytes, parts: li
     vid = lib.build.version_id
     vdir = Path(lib.build.version_dir)
     vstage = Path(lib.build.staging_dir) / "version"
-    rest = _package_parts(vstage) if vstage.is_dir() else []
+    try:
+        rest = _package_parts(vstage)
+    except (FileNotFoundError, NotADirectoryError):
+        if vstage.is_dir():       # a second look finds it: the first missed it
+            raise
+        rest = []
     try:
         same = (vstage / VERSION_RECORD).read_bytes() == version
     except OSError:
@@ -1521,8 +1536,13 @@ UNREADABLE = "unreadable"
 def handoff_id(inbox: Path) -> str | None:
     """What tells an inbox's handoff from the next one written there: when
     its last file was written and, of a renditions.json, what it says. None
-    when the inbox holds none, UNREADABLE when it can't be read. No inode:
-    some network file systems give an unchanged file another."""
+    when the inbox holds none, by two looks (one may be of a share that was
+    away for it), UNREADABLE when it can't be read. No inode: some network
+    file systems give an unchanged file another."""
+    return _look_for_handoff(inbox) or _look_for_handoff(inbox)
+
+
+def _look_for_handoff(inbox: Path) -> str | None:
     path = _handoff_file(inbox)
     try:
         st = path.stat()
@@ -1542,17 +1562,33 @@ def _others(before: str | None, now: str | None) -> bool:
 def encoded_again(handoffs: dict[Path, str | None]) -> bool | None:
     """Whether an inbox holds another handoff than when the run began, or
     none any more: the item is being encoded again, or was. None where that
-    can't be told: a handoff is not there, and neither is the folder its
-    inbox lies in, which no encode removes: the share is away."""
+    can't be told: a handoff that was read is not there, and neither is the
+    folder its inbox lies in, which no encode removes: the share is away."""
     again = False
     for inbox, before in handoffs.items():
         now = handoff_id(inbox)
-        if before is not None and now is None:
+        if before not in (None, UNREADABLE) and now is None:    # it was there
             if not inbox.parent.is_dir():
                 return None
             now = handoff_id(inbox)       # a share away for that one look is back
         again = again or _others(before, now)
     return again
+
+
+def check_seen(inputs: PackageInputs, inbox: Path | None,
+               handoffs: dict[Path, str | None]) -> None:
+    """Raise NotReady where the inputs, out of `inbox`, are not of the handoff
+    the look before them saw: of the first inbox that held one (the package
+    store's is left out where it was passed over). One of the two looks
+    missed what is there; neither the original nor another file is
+    packaged in its place."""
+    for place, seen in list(handoffs.items())[:1 if inputs.passed_over else None]:
+        if seen is None:
+            continue
+        if place != inbox or inputs.kind == "original" \
+                or (seen.startswith(CONTRACT_FILE) and inputs.kind != "contract"):
+            raise NotReady(f"the handoff in {place} can't be read", moment=True)
+        return
 
 
 def handoff(inbox_dir: str, legacy_inbox: Path, original: str,

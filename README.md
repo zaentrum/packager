@@ -150,7 +150,8 @@ handoff found missing is looked for once more. In each case the event waits
 and the run starts again, three times at most; the next such run fails the
 step with its error. A path that is still not there, anywhere else, fails it
 at once, and so does a run whose error names no path, such as one of ffmpeg or
-shaka-packager.
+shaka-packager. A handoff that was seen and is then not found is waited for in
+the same way: neither the original nor another file is packaged in its place.
 
 An event whose run met a full disk waits too, while less than 10 GiB are free
 after its own files went, or less than a twentieth of the disk where that is
@@ -182,10 +183,11 @@ A handoff is deleted only when it is known to be the one that was packaged;
 one that can't be told stays, with a log line (`packager.inbox.kept`). Where the
 item was encoded again in the meantime, its inbox holds another one, or
 none yet: that stays, and so does the step, for the new run
-(`packager.item.overtaken`). A handoff that is not there, with the folder the
-inboxes lie in gone too, says nothing of an encode: the share is away. The
-event waits, uncommitted, with `packager.catalog.unrecorded` in the log, and
-the step is recorded once the folder is back.
+(`packager.item.overtaken`). A handoff that was read and is not there, with the
+folder the inboxes lie in gone too, says nothing of an encode: the share is
+away. The event waits, uncommitted, with `packager.not_ready` in the log, the
+step is reported `in_progress` meanwhile, and it is recorded once the folder is
+back.
 
 ### When a handoff is deleted
 
@@ -1103,10 +1105,11 @@ of runs that started more than a day ago, once the original such a run
 left in one is back at its arrival; one that still holds an original
 stays. So does one that holds the rest of a package half added
 (`packager.sweep.half_added`): it still has the `.complete` to move, and the
-version folder it names holds part of a package and no `.complete`, or can't
-be listed. Once that folder is complete, holds no part of a package or is
-gone, the entry goes as any other. One an older packager left names no
-version folder: it stays where its `hls/` has moved out of it.
+version folder it names holds part of a package, or can't be listed. Once
+`.complete`, moved last, has moved, or that folder holds no part of a package
+or is gone, the entry goes as any other. Nothing goes before two looks say so.
+One an older packager left names no version folder: it stays where its `hls/`
+has moved out of it. One whose `versionDir` is no path stays too.
 
 ## Rules report
 

@@ -31,6 +31,9 @@ _NO_ROOM = (os.strerror(errno.ENOSPC), os.strerror(errno.EDQUOT))
 _NO_MEMORY = (errno.ENOMEM, errno.EAGAIN)
 # A handle the share no longer knows, and a share whose server has gone.
 _STALE = (errno.ESTALE, errno.ENOTCONN)
+# The programs runs start. An error that names a file of another name, with no
+# folder, is about a file: a removal names one so.
+_PROGRAMS = ("ffmpeg", "ffprobe", "packager", "mkvmerge", "mkvextract")
 
 
 class NotReady(Unavailable):
@@ -39,7 +42,8 @@ class NotReady(Unavailable):
     memory), so it is not waited for for ever. `full`: a run filled the disk;
     one that does so again, with room before it, is too big for it. `moment`:
     a run met its share gone, and it is there again; that too is taken up
-    again only so often."""
+    again only so often. `then`: a run that is over waits to record its
+    result; it goes on from there, and no work is done again."""
 
     def __init__(self, reason: str, still: Callable[[], str | None] = lambda: None, *,
                  limited: bool = False, full: bool = False, moment: bool = False) -> None:
@@ -47,6 +51,7 @@ class NotReady(Unavailable):
         self.still = still
         self.full = full
         self.moment = moment
+        self.then: Callable[[], object] | None = None
 
 
 def _chain(error: BaseException | None) -> Iterator[BaseException]:
@@ -143,7 +148,7 @@ def check(error: BaseException | None, *folders: Path,
         raise NotReady("no memory", limited=True) from error
     for e in _chain(error):
         name = e.filename if isinstance(e, FileNotFoundError) else None
-        if isinstance(name, str) and name and "/" not in name and shutil.which(name) is None:
+        if isinstance(name, str) and name in _PROGRAMS and shutil.which(name) is None:
             def missing(program: str = name) -> str | None:
                 return None if shutil.which(program) else f"no program {program}"
 

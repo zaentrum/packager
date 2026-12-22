@@ -927,7 +927,7 @@ def _open_staging(out_root: Path, grace_seconds: float) -> Path:
     _remove_replaced(out_root, grace_seconds)
     stage = out_root / STAGING_DIR
     if os.path.lexists(stage):
-        shutil.rmtree(stage)
+        _rmtree(stage)
     stage.mkdir()
     (stage / SENTINEL).write_text(json.dumps({
         "started_at": datetime.now(UTC).isoformat(),
@@ -1162,10 +1162,20 @@ def _started_before(stage: Path, cutoff: float) -> bool:
     return False
 
 
+def _rmtree(path: Path) -> None:
+    """shutil.rmtree that passes over what is gone already: the startup
+    sweep's thread and a run remove the same old staging folder."""
+    def failed(_function: object, _path: str, info: tuple) -> None:
+        if not isinstance(info[1], FileNotFoundError):
+            raise info[1]
+
+    shutil.rmtree(path, onerror=failed)
+
+
 def _remove(path: Path) -> bool:
     try:
         if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
+            _rmtree(path)
         else:
             path.unlink(missing_ok=True)
     except OSError as e:
