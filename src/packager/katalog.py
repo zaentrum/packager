@@ -90,6 +90,21 @@ class Unavailable(Exception):
         self.limited = limited
 
 
+class NoToken(Exception):
+    """No token can be had, or none that a call can carry, whatever its
+    endpoint says: an outage, as a catalog that is not reached."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+# What a call meets that got no answer of the catalog's. Any other exception
+# is this packager's own (a body that can't be encoded, an address that can't
+# be written): asking again meets it again, so it never waits.
+NO_ANSWER = (httpx.RequestError, NoToken)
+
+
 class Refused(Exception):
     """The catalog answers a read with a 4xx that asking again won't change:
     the title fails with it."""
@@ -104,17 +119,22 @@ class Unrecorded(Exception):
     not be committed, and nothing that follows from it may happen. `again`
     sends it again, with what is to follow, and redoes nothing else.
 
-    `failure`: the record says the title failed, and is never given up.
-    `limited`: a result met a plain 500, and is waited for as long as a read
-    that does."""
+    `failure`: the record says the title failed (`error`: with what).
+    `limited`: it met a plain 500, and is waited for as long as a read that
+    does. A failure is given up then only once `left_running` answers True:
+    the catalog has taken that the step runs, and retries a step it hears
+    nothing more of."""
 
     def __init__(self, reason: str, again: Callable[[], object], *, failure: bool,
-                 limited: bool = False) -> None:
+                 limited: bool = False, error: str | None = None,
+                 left_running: Callable[[], bool] = lambda: False) -> None:
         super().__init__(reason)
         self.reason = reason
         self.again = again
         self.failure = failure
         self.limited = limited
+        self.error = error
+        self.left_running = left_running
 
 
 # ---------------------------------------------------------- the library block
@@ -494,9 +514,17 @@ def _refuses(code: int) -> bool:
     return 400 <= code < 500 and code not in AWAY_STATUSES
 
 
+def _sendable(text: str) -> str:
+    """`text` as JSON can carry it: a file name that is no UTF-8 is read with
+    lone surrogates, which are written as their escapes."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _reason(e: Exception) -> str:
     """Why a call got no answer: the token endpoint's status, else the
     error's class name. Never an address."""
+    if isinstance(e, NoToken):
+        return e.reason
     if isinstance(e, httpx.HTTPStatusError):
         return f"http {e.response.status_code}"
     return type(e).__name__
@@ -608,7 +636,12 @@ class KatalogClient:
         return self._token
 
     def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._ensure_token()}"}
+        try:
+            token = self._ensure_token()
+            token.encode("ascii")        # as a header carries it
+        except Exception as e:
+            raise NoToken(_reason(e)) from e
+        return {"Authorization": f"Bearer {token}"}
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         url = f"{self._base}{path}"
@@ -629,8 +662,8 @@ class KatalogClient:
         Refused for any other status that is no 2xx."""
         try:
             resp = self._request("GET", path)
-        except Exception as e:
-            raise Unavailable(_reason(e)) from e
+        except NO_ANSWER as e:
+            raise Unavailable(_reason(e), limited=isinstance(e, httpx.DecodingError)) from e
         code = resp.status_code
         if code == 404:
             return None
@@ -707,13 +740,22 @@ class KatalogClient:
                   event: str, **ids: str) -> bool:
         body: dict[str, Any] = {"status": status}
         if error is not None:
-            body["error"] = error[:500]
+            body["error"] = _sendable(error)[:500]
         if details is not None:
-            body["details"] = details
+            body["details"] = _sendable(details)
         failure = status == "failed"
 
         def again() -> bool:
             return self._put_step(path, status, error, details, event, **ids)
+
+        def unrecorded(reason: str, limited: bool) -> Unrecorded:
+            def left_running() -> bool:
+                return self._put_step(path, "in_progress", None, (
+                    f"failed, but the catalog did not record it ({reason}): the packager's log "
+                    f"says why"), event, **ids)
+
+            return Unrecorded(reason, again, failure=failure, limited=limited,
+                              error=body.get("error"), left_running=left_running)
 
         try:
             resp = self._request("PUT", path, json=body)
@@ -721,7 +763,9 @@ class KatalogClient:
             log.warning(f"{event}.upsert_exception", **ids, status=status, error=str(e)[:200])
             if status == "in_progress":
                 return False
-            raise Unrecorded(_reason(e), again, failure=failure) from e
+            if not isinstance(e, NO_ANSWER):
+                raise
+            raise unrecorded(_reason(e), isinstance(e, httpx.DecodingError)) from e
         code = resp.status_code
         if 200 <= code < 300:
             return True
@@ -729,8 +773,7 @@ class KatalogClient:
                     body=resp.text[:300])
         if status == "in_progress" or _refuses(code):
             return False
-        raise Unrecorded(f"http {code}", again, failure=failure,
-                         limited=code == 500 and not failure)
+        raise unrecorded(f"http {code}", code == 500)
 
     def packaging_complete(self, item_id: str, manifest: dict[str, Any]) -> Handover:
         """Tell katalog-app a package landed on disk so it can mirror
@@ -762,9 +805,10 @@ class KatalogClient:
 
         try:
             resp = self._request("POST", path, json=payload)
-        except Exception as e:
+        except NO_ANSWER as e:
             log.warning("packaging_complete.exception", **ids, error=str(e)[:200])
-            raise Unrecorded(_reason(e), again, failure=False) from e
+            raise Unrecorded(_reason(e), again, failure=False,
+                             limited=isinstance(e, httpx.DecodingError)) from e
         code = resp.status_code
         try:
             body = resp.json()

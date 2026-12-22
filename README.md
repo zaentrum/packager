@@ -64,7 +64,7 @@ again for it, and nothing is deleted.
 | The catalog answers | A read (the record, the steps, the settings) | A result (`packaging-complete`, `done`, `failed`) |
 | --- | --- | --- |
 | no answer, no token, 401, 403, 408, 429, 502, 503, 504 | asked again, without end | sent again, without end |
-| 500 | asked again for five minutes in all, then the step fails | the same; a `failed` is sent without end |
+| 500 | asked again for five minutes in all, then the step fails | the same; for a `failed`, see below |
 | an answer that can't be read | as a 500 | taken, with a 2xx |
 | 404 | the record: the title is gone, the event is acked; the steps: the step fails; the settings: the defaults are used, and a log line says so (`settings.none`) | `packaging-complete`: the title is gone, nothing is written; a step: logged. The event is acked |
 | 409 (a stale version), 422 (a broken chain), another 4xx | the step fails | `packaging-complete`: the step fails with the catalog's words; a step: logged. The event is acked |
@@ -73,6 +73,19 @@ The step that fails is the job's own, `package` or `takein`, and never one
 that is finished already. No end but a recorded `done` deletes a handoff,
 so a retry finds it. `in_progress` is sent once: it is a sign of life, not
 a result.
+
+A `failed` that meets a 500 for five minutes is followed by an
+`in_progress` whose details say that the failure was not recorded. Once the
+catalog has taken that, the event is acked: its reaper takes a step that
+runs and says nothing more for dead, and retries it. What went wrong is in
+the log, with the event's partition and offset
+(`packager.catalog.failure_unrecorded`). While the catalog takes neither,
+both are sent again, without end: acked then, the title would wait for a run
+nobody starts.
+
+Nothing else waits. What the packager itself can't send (a value JSON has no
+form for) fails the step at once, and the next event goes on; a failure that
+can't be sent either is one log line, `packager.failure_unsendable`.
 
 Each wait is one log event with the title's id and the reason:
 `packager.catalog.unavailable` (a read) or `packager.catalog.unrecorded` (a

@@ -209,19 +209,30 @@ class Messages:
             except (Unavailable, Unrecorded) as e:
                 if not self._waited_out(place, e):
                     raise
-                # A read or a result failed for good. Nothing is deleted for
-                # it; only the failure is still owed.
-                log.error(f"{self._event}.catalog.given_up", **ids, reason=e.reason)
-                self._fail(place, failed, f"catalog: {e.reason}")
+                if isinstance(e, Unrecorded) and e.failure:
+                    # The failure itself is not taken. The catalog retries a
+                    # step that runs and says nothing more, so the title is
+                    # not lost once it has taken that much. Where it takes no
+                    # word at all, nothing would find the title again: the
+                    # message is kept.
+                    if not e.left_running():
+                        raise
+                    log.error(f"{self._event}.catalog.failure_unrecorded", **ids,
+                              reason=e.reason, error=e.error, partition=place[0], offset=place[1])
+                else:
+                    # A read or a result failed for good. Nothing is deleted
+                    # for it; only the failure is still owed.
+                    log.error(f"{self._event}.catalog.given_up", **ids, reason=e.reason)
+                    self._fail(place, failed, f"catalog: {e.reason}", ids)
             except Refused as e:
                 log.error(f"{self._event}.catalog.refused", **ids, reason=e.reason)
-                self._fail(place, failed, f"catalog: {e.reason}")
+                self._fail(place, failed, f"catalog: {e.reason}", ids)
             except Exception as e:
                 # The packaging body reports its own errors on the step;
                 # anything that escapes is a bug. Fail it + commit, to avoid
                 # a poison loop (reprocessing wouldn't help).
                 log.exception(f"{self._event}.process_unexpected", **ids, error=str(e)[:300])
-                self._fail(place, failed, f"worker bug: {e}")
+                self._fail(place, failed, f"worker bug: {e}", ids)
         except Unavailable as e:
             log.error(f"{self._event}.catalog.unavailable", **ids, reason=e.reason)
             self._again(msg)
@@ -236,10 +247,20 @@ class Messages:
         self._consumer.commit(message=msg)
 
     def _fail(self, place: tuple[int, int, bytes], failed: Callable[[str], object],
-              reason: str) -> None:
-        # Owed from here on, whatever comes of sending it.
+              reason: str, ids: dict[str, str]) -> None:
+        # Owed from here on, whatever comes of sending it, with a wait of its
+        # own for a catalog's 500.
         self._owed[place] = lambda: failed(reason[:500])
-        self._owed[place]()
+        self._errored.pop(place, None)
+        try:
+            self._owed[place]()
+        except (Unavailable, Unrecorded):
+            raise
+        except Exception as e:
+            # Our own fault again (an id no call can name): sending it again
+            # meets the same, and the next message would never be reached.
+            log.exception(f"{self._event}.failure_unsendable", **ids, reason=str(e)[:300],
+                          error=reason[:500], partition=place[0], offset=place[1])
 
     def _again(self, msg: Any) -> None:
         rewind(self._consumer, msg)
