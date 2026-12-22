@@ -249,3 +249,108 @@ def test_a_run_that_loses_its_share_every_time_fails_its_title_in_the_end(
     assert rig.broker.stop.waited == [worker.CATALOG_PAUSE_SECONDS] * worker.MOMENTS
     assert rig.broker.committed == 1 and len(rig.catalog.errors) == 1
     assert os.strerror(errno.ENOENT) in rig.catalog.errors[0]
+
+
+# ----------------------------- 2: an add killed while its package moves in
+
+def _killed_at(rig: Rig, mp: pytest.MonkeyPatch, at: int) -> Disk:
+    disk = Disk(mp, at)
+    disk.hit = disk.kill
+    try:
+        rig.run()
+    except _Killed:
+        pass
+    return disk
+
+
+def _a_day_later(rig: Rig) -> None:
+    """The packager's start: both its sweeps, everything a day old."""
+    pk.sweep_leftovers(0, stale_after_seconds=0)
+    library.sweep_staging(rig.share.work, stale_after_seconds=0)
+
+
+def test_an_add_killed_anywhere_goes_on_after_the_start_a_day_later(tmp_path: Path) -> None:
+    def run(at: int) -> int:
+        folder = tmp_path / str(at)
+        with pytest.MonkeyPatch.context() as mp:
+            rig = _rig("add-v2", folder, mp)
+            with pytest.MonkeyPatch.context() as changes:
+                disk = _killed_at(rig, changes, at)
+            if disk.dead:
+                _a_day_later(rig)
+                rig.broker.messages.append(Message(rig.event(), len(rig.broker.messages)))
+                rig.run()
+            _went_well(rig)
+            assert not rig.share.staging.exists()
+        shutil.rmtree(folder)
+        return disk.n
+
+    for at in range(1, run(0) + 1):
+        run(at)
+
+
+def _killed_in_the_move(rig: Rig, after: str) -> None:
+    """Kill the add once it has renamed `after` into the version folder."""
+    real = os.rename
+
+    def rename(src, dst, *args, **kwargs):
+        real(src, dst, *args, **kwargs)
+        if Path(dst) == rig.share.version_dir / after:
+            raise _Killed
+
+    with pytest.MonkeyPatch.context() as hooks:
+        hooks.setattr(os, "rename", rename)
+        rig.dies()
+
+
+@pytest.mark.parametrize("sentinel", ["names the version folder", "an older packager's"])
+def test_the_sweep_keeps_the_rest_of_a_package_half_added(
+    sentinel: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig("add-v2", tmp_path, monkeypatch)
+    _killed_in_the_move(rig, "hls")
+    note = rig.share.staging / pk.SENTINEL
+    said = json.loads(note.read_text())
+    assert said["versionDir"] == str(rig.share.version_dir)
+    if sentinel == "an older packager's":
+        del said["versionDir"]
+        note.write_text(json.dumps(said))
+    _a_day_later(rig)
+    assert (rig.share.staging / "version" / library.COMPLETE).is_file()
+    rig.run()
+    _went_well(rig)
+    assert rig.binaries.builds == 1 and not rig.share.staging.exists()
+
+
+@pytest.mark.parametrize("left", ["nothing moved yet", "the version folder is gone",
+                                  "the add is complete"])
+def test_the_sweep_takes_a_staging_folder_nothing_needs(
+    left: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig("add-v2", tmp_path, monkeypatch)
+    after = {"nothing moved yet": "hls", "the version folder is gone": "hls",
+             "the add is complete": library.COMPLETE}[left]
+    _killed_in_the_move(rig, after)
+    if left == "nothing moved yet":
+        (rig.share.version_dir / "hls").rename(rig.share.staging / "version" / "hls")
+    elif left == "the version folder is gone":
+        shutil.rmtree(rig.share.version_dir)
+    _a_day_later(rig)
+    assert not rig.share.staging.exists()
+
+
+def test_the_sweep_keeps_what_it_cannot_tell_about(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig("add-v2", tmp_path, monkeypatch)
+    _killed_in_the_move(rig, "hls")
+    real = os.listdir
+
+    def listdir(path="."):
+        if Path(path) == rig.share.version_dir:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(path)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    _a_day_later(rig)
+    assert (rig.share.staging / "version" / library.COMPLETE).is_file()

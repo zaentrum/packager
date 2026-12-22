@@ -965,7 +965,10 @@ never writes it again: it builds the package in `version/` beside a copy
 of it, closes the chain over the two, then renames `hls/`, `subs/` and
 `trickplay/` into the version folder, then `checksums.sha256`,
 `package.json` and `.complete`, in that order, and checks the chain there;
-a rename that fails moves back what it moved. The version folder must be
+a rename that fails moves back what it moved. An add that dies between its
+renames leaves a version folder with part of a package and no `.complete`:
+the next run of the version moves in the rest from the staging folder, which
+the startup sweep keeps for it, however old. The version folder must be
 the one that keeps the original the record names, and hold nothing else
 but the subtitles the catalog attached to the version since it was taken
 in: each in its `subs/`, named by its bytes
@@ -1092,10 +1095,15 @@ since: its folder is never written over. The new handoff then stays in its
 inbox (`packager.inbox.kept`), as the package in place is not made from it.
 
 **Startup sweep.** Besides the package store, the sweep at startup walks
-`<WORK_ROOT>/staging/` only — never the library — and removes the entries
+`<WORK_ROOT>/staging/` only — never walking the library — and removes the entries
 of runs that started more than a day ago, once the original such a run
 left in one is back at its arrival; one that still holds an original
-stays.
+stays. So does one that holds the rest of a package half added
+(`packager.sweep.half_added`): it still has the `.complete` to move, and the
+version folder it names holds part of a package and no `.complete`, or can't
+be listed. Once that folder is complete, holds no part of a package or is
+gone, the entry goes as any other. One an older packager left names no
+version folder: it stays where its `hls/` has moved out of it.
 
 ## Rules report
 

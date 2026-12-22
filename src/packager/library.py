@@ -177,7 +177,8 @@ def open_staging(staging_dir: Path, run: dict[str, Any] | None = None) -> None:
 
 
 def _run(lib: ItemLibrary, handoff: str | None) -> dict[str, Any]:
-    return {"mode": lib.build.mode, "sourceId": lib.source.source_id, "handoff": handoff}
+    return {"mode": lib.build.mode, "sourceId": lib.source.source_id, "handoff": handoff,
+            "versionDir": lib.build.version_dir}
 
 
 def run_of(staging_dir: Path) -> dict[str, Any] | None:
@@ -284,20 +285,54 @@ def sweep_staging(work_root: Path, stale_after_seconds: float = STALE_STAGING_SE
     each entry whose run started more than stale_after_seconds ago, by its
     sentinel (the entry itself when the run died before it wrote one), once
     the original such a run renamed into it is back where it came from;
-    one that still holds an original stays (releasable). A younger one may
-    be another replica's, at work. Walks that folder only, never the
-    library. Returns how many entries went."""
+    one that still holds an original stays (releasable), and so does one
+    that holds the rest of a package half added (half_added). A younger one
+    may be another replica's, at work. Walks that folder only; of the library
+    it lists only the version folder such an add names. Returns how many
+    entries went."""
     t0 = time.monotonic()
     cutoff = time.time() - stale_after_seconds
     entries = _subdirs(work_root / "staging")
     removed = 0
     for entry in entries:
-        if _started_before(entry, cutoff) and releasable(entry) and _remove(entry):
+        if not (_started_before(entry, cutoff) and releasable(entry)):
+            continue
+        if half_added(entry):
+            log.warning("packager.sweep.half_added", dir=str(entry))
+        elif _remove(entry):
             log.info("packager.sweep.dead_staging", dir=str(entry))
             removed += 1
     log.info("packager.sweep.staging_done", entries=len(entries), removed=removed,
              elapsed_s=round(time.monotonic() - t0, 1))
     return removed
+
+
+def half_added(staging_dir: Path) -> bool:
+    """Whether a staging folder may hold the rest of a package that an add's
+    renames have begun to move into its version folder, which only the next
+    run of that version completes (_complete_add): it still holds .complete,
+    renamed last, and the version folder its sentinel names holds part of a
+    package and no .complete, or can't be listed. A sentinel that names none
+    (an older packager's) says it by hls/, renamed first, being gone."""
+    staged = staging_dir / "version"
+    try:
+        os.stat(staged / COMPLETE)
+    except (FileNotFoundError, NotADirectoryError):
+        return False              # nothing built whole, or all of it moved
+    except OSError:
+        return True
+    try:
+        vdir = json.loads((staging_dir / SENTINEL).read_bytes())["versionDir"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return not os.path.lexists(staged / "hls")
+    try:
+        os.listdir(vdir)
+    except FileNotFoundError:
+        return False              # no version folder: nothing to complete
+    except OSError:
+        return True
+    parts = _package_parts(Path(vdir))
+    return bool(parts) and COMPLETE not in parts
 
 
 def releasable(staging_dir: Path) -> bool:
