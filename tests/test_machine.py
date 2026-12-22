@@ -594,7 +594,9 @@ def test_a_step_that_waits_is_reported_every_ten_minutes(
     rig.broker.stop.on_wait = lambda n: room.__setitem__(0, 50 if n == 90 else 1)
     rig.run()
     rig.ended_well(builds=2)
-    assert rig.catalog.heard == [0, 30, 630, 1230, 1830, 2430, 2700]
+    # A title's run into the library asks once more before it writes there.
+    asked_again = [2700] if rig.v2 and not rig.extra else []
+    assert rig.catalog.heard == [0, 30, 630, 1230, 1830, 2430, 2700, *asked_again]
 
 
 @rigs(PACKAGES)
