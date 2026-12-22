@@ -811,7 +811,8 @@ one step, so a reader sees all of it or nothing. A run:
    from it — the source block, and `original: {path, name}` when the run
    renamed the original into the version folder, for the catalog to move
    the item's path there as it records the version). Only a 2xx makes the
-   step `done`; then the staging folder and the handoff go. A refusal
+   step `done`; then the sentinel goes, by itself, then the rest of the
+   staging folder and the handoff. A refusal
    (409: a stale version; 422: a broken chain) fails the step and leaves
    the version where it is.
 

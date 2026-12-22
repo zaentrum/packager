@@ -1325,7 +1325,15 @@ def extra_payload(
 def finish(staging_dir: str, inbox: Path | None = None, handoff: str | None = None) -> None:
     """Once the catalog has recorded the package and the step: the run's
     staging folder (its sentinel is all that is left there) and the
-    transcoder's handoff go (drop_handoff). Best effort."""
+    transcoder's handoff go (drop_handoff). Best effort. The sentinel goes
+    first, by itself: in a folder that can't be removed it would pass the
+    next run asked for, of the same handoff or of none, for this one
+    (recorded_run), and nothing would be packaged."""
+    sentinel = Path(staging_dir) / SENTINEL
+    try:
+        sentinel.unlink(missing_ok=True)
+    except OSError as e:
+        log.warning("packager.staging.sentinel_left", dir=str(staging_dir), error=str(e)[:200])
     remove_staging(Path(staging_dir))
     drop_handoff(inbox, handoff)
 
