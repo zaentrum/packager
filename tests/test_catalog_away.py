@@ -130,9 +130,12 @@ class Broker:
 
 
 def answer(how: object) -> httpx.Response:
-    """A failing call: a status, a 200 with this body, or an error."""
+    """A failing call: a status, a 200 with this body, an answer as it is,
+    or an error."""
     if isinstance(how, Exception):
         raise how
+    if isinstance(how, httpx.Response):
+        return how
     if isinstance(how, str):
         return httpx.Response(200, text=how)
     return httpx.Response(int(str(how)))

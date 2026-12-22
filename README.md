@@ -75,6 +75,13 @@ so a retry finds it. `in_progress` is a sign of life, not a result: it is
 sent when a run begins, and repeated only while the packager can't work
 ([below](#when-the-packager-cant-work)).
 
+Its one answer that counts is for a title removed meanwhile: a 404
+`no such item` ends the run, with nothing written, the message done and
+`packager.item.gone` in the log. A run that writes into the library asks
+again right before the first thing goes into it (for an `add`, the package),
+so a removed title gets no folder there and its original stays where it is.
+Any other answer, and none, ends no run.
+
 A `failed` that meets a 500 for five minutes is followed by an
 `in_progress` whose details say that the failure was not recorded. Once the
 catalog has taken that, the event is acked: its reaper takes a step that

@@ -523,6 +523,18 @@ def _refuses(code: int) -> bool:
     return 400 <= code < 500 and code not in AWAY_STATUSES
 
 
+def _knows_no_item(resp: httpx.Response) -> bool:
+    """Whether an answer says the catalog knows no such title, in its own
+    words ("no such item: <id>"). A 404 with other words, or none, says no
+    such thing: a proxy answers so too, or a wrong address."""
+    if resp.status_code != 404:
+        return False
+    try:
+        return str(resp.json()["error"]).startswith("no such item")
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 def _sendable(text: str) -> str:
     """`text` as JSON can carry it: a file name that is no UTF-8 is read with
     lone surrogates, which are written as their escapes."""
@@ -746,18 +758,24 @@ class KatalogClient:
         error: str | None = None,
         details: str | None = None,
         step: str = "package",
-    ) -> bool:
+    ) -> bool | None:
         """Move the package step — or `step`, the takein step of a takein
         job — to `status`. The endpoint is idempotent via ON CONFLICT
         (item_id, step). Whether the catalog recorded it. `in_progress` is
-        best-effort: logged and swallowed. Any other status records what
-        became of the title, and raises Unrecorded while the catalog has
-        not taken it; False when it refuses it for good."""
+        best-effort: logged and swallowed, but for a title the catalog no
+        longer knows, which is None. Any other status records what became
+        of the title, and raises Unrecorded while the catalog has not taken
+        it; False when it refuses it for good."""
         return self._put_step(f"/api/analyze/items/{item_id}/steps/{step}", status, error, details,
                               "package.step", item_id=item_id, step=step)
 
+    def title_gone(self, item_id: str, *, step: str = "package") -> bool:
+        """What upsert_step(in_progress) asks, asked once more: True only
+        where the catalog says it knows no such title."""
+        return self.upsert_step(item_id, "in_progress", step=step) is None
+
     def _put_step(self, path: str, status: str, error: str | None, details: str | None,
-                  event: str, **ids: str) -> bool:
+                  event: str, **ids: str) -> bool | None:
         body: dict[str, Any] = {"status": status}
         if error is not None:
             body["error"] = _sendable(error)[:500]
@@ -791,6 +809,8 @@ class KatalogClient:
             return True
         log.warning(f"{event}.upsert_failed", **ids, status=status, http=code,
                     body=resp.text[:300])
+        if status == "in_progress" and _knows_no_item(resp):
+            return None
         if status == "in_progress" or _refuses(code):
             return False
         raise unrecorded(f"http {code}", code == 500)

@@ -228,6 +228,9 @@ class Catalog:
 
     upsert_extra_step = upsert_step
 
+    def title_gone(self, _id: str, **_kw: object) -> bool:
+        return False
+
     def packaging_complete(self, *_a) -> None:
         raise AssertionError("a v2 record is never handed over as a legacy manifest")
 

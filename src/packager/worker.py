@@ -515,6 +515,12 @@ def _built_in(item: ClaimedItem) -> Path:
     return _INBOX_ROOT.parent
 
 
+def _removed(item_id: str, step: str) -> None:
+    """A run of a title the catalog no longer knows ends here: nothing more
+    is written for it, and its message is done."""
+    log.warning("packager.item.gone", item_id=item_id, step=step)
+
+
 def _package_one(
     item: ClaimedItem, client: KatalogClient, options: PackageOptions | None,
 ) -> None:
@@ -574,7 +580,9 @@ def _package_one(
     language_whitelist, keep_original = _parse_settings(settings)
     options = _with_settings(options, settings)
 
-    client.upsert_step(item.id, "in_progress")
+    if client.upsert_step(item.id, "in_progress") is None:
+        _removed(item.id, PACKAGE_STEP)
+        return
 
     t0 = time.monotonic()
     stereo = StereoLoudness()
@@ -762,13 +770,18 @@ def _process_library(
 
     settings = client.settings()
     language_whitelist, keep_original = _parse_settings(settings)
-    client.upsert_step(item.id, "in_progress")
+    if client.upsert_step(item.id, "in_progress") is None:
+        _removed(item.id, PACKAGE_STEP)
+        return
     t0 = time.monotonic()
     try:
         placed = library.package_version(
             item, inputs, options=_with_settings(options, settings),
             language_whitelist=language_whitelist, keep_original_if_single=keep_original,
-            handoff=handoff)
+            handoff=handoff, gone=partial(client.title_gone, item.id))
+    except library.TitleGone:
+        _removed(item.id, PACKAGE_STEP)
+        return
     except Exception as e:
         check(e, _built_in(item))
         log.exception("packager.item.failed", item_id=item.id, error=str(e)[:300])
@@ -896,10 +909,16 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
                            step=TAKEIN_STEP)
         return
 
-    client.upsert_step(item.id, "in_progress", step=TAKEIN_STEP)
+    if client.upsert_step(item.id, "in_progress", step=TAKEIN_STEP) is None:
+        _removed(item.id, TAKEIN_STEP)
+        return
     t0 = time.monotonic()
     try:
-        placed = library.take_in(item)
+        placed = library.take_in(
+            item, gone=partial(client.title_gone, item.id, step=TAKEIN_STEP))
+    except library.TitleGone:
+        _removed(item.id, TAKEIN_STEP)
+        return
     except Exception as e:
         check(e, _built_in(item))
         log.exception("packager.takein.failed", item_id=item.id, error=str(e)[:300])

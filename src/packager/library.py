@@ -136,6 +136,11 @@ _RECORDS = frozenset({VERSION_RECORD, *CHAIN})
 SUBS = "subs"
 
 
+class TitleGone(Exception):
+    """The title was removed while its run worked: the catalog knows it no
+    longer, and nothing of it goes into the record."""
+
+
 def utc_now() -> str:
     """Now, as every record writes a moment: RFC 3339, upper-case T and Z."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -494,7 +499,7 @@ class SidecarCopy:
 def package_version(
     item: ClaimedItem, inputs: PackageInputs, *, options: PackageOptions,
     language_whitelist: list[str] | None = None, keep_original_if_single: bool = True,
-    handoff: str | None = None,
+    handoff: str | None = None, gone: Callable[[], bool] = lambda: False,
 ) -> Placed:
     """Package an item whose worker record carries a library block into
     its version folder (contract section 1.4, steps 1-9; the handover,
@@ -523,7 +528,9 @@ def package_version(
     which put the original back the same way. `handoff` is the inputs'
     handoff_id, which the staging folder keeps (run_of). An add puts the package
     into the version folder there already (_add_package); a takein is
-    never packaged (take_in)."""
+    never packaged (take_in). `gone`, asked right before the run puts the
+    first thing into the record, is whether the title was removed
+    meanwhile: then nothing is put there (TitleGone)."""
     lib = _library(item)
     if lib.build.mode == TAKEIN:
         raise PackageError("the worker record's build mode is takein: a takein is taken in, "
@@ -536,7 +543,8 @@ def package_version(
     if lib.build.mode == ADD:
         return _add_package(item, lib, inputs, options=options,
                             language_whitelist=language_whitelist,
-                            keep_original_if_single=keep_original_if_single, handoff=handoff)
+                            keep_original_if_single=keep_original_if_single, handoff=handoff,
+                            gone=gone)
     if os.path.lexists(vdir):
         return _version_there(item)
     if os.path.lexists(sdir) and not (sdir / SUMS).is_file():
@@ -550,7 +558,7 @@ def package_version(
     try:
         return _stage_version(item, lib, inputs, staging, fixity, options=options,
                               language_whitelist=language_whitelist,
-                              keep_original_if_single=keep_original_if_single)
+                              keep_original_if_single=keep_original_if_single, gone=gone)
     except Exception:
         remove_staging(staging)
         raise
@@ -624,7 +632,7 @@ def _check_original(path: Path, size: int | None, recorded: str | None, what: st
 def _stage_version(
     item: ClaimedItem, lib: ItemLibrary, inputs: PackageInputs, staging: Path, fixity: str, *,
     options: PackageOptions, language_whitelist: list[str] | None,
-    keep_original_if_single: bool,
+    keep_original_if_single: bool, gone: Callable[[], bool],
 ) -> Placed:
     sid, vid = lib.source.source_id, lib.build.version_id
     vstage = staging / "version"
@@ -659,7 +667,7 @@ def _stage_version(
         raise PackageError(f"the staged version is not whole: {problem}")
 
     note_missing(staging, built.missing)
-    if not _into_the_record(item, lib, staging, staged_source):
+    if not _into_the_record(item, lib, staging, staged_source, gone):
         note_missing(staging, None)           # another run's version
         return _version_there(item)
     log.info("packager.library.version", item_id=item.id, version_id=vid, package_id=package_id,
@@ -693,6 +701,7 @@ def _source_of(
 
 def _into_the_record(
     item: ClaimedItem, lib: ItemLibrary, staging: Path, staged_source: bool,
+    gone: Callable[[], bool],
 ) -> bool:
     """A staged version into the record: the source renamed into
     sources/<sourceId>/ when it is staged (one there with its checksums
@@ -700,7 +709,10 @@ def _into_the_record(
     that takes the original into the version folder, the original renamed
     into the staged one, last, and that renamed into versions/<versionId>/.
     False when a version folder is there already: the original is back
-    where it came from, and the caller says what is there."""
+    where it came from, and the caller says what is there. A title `gone`
+    meanwhile gets nothing in the record (TitleGone)."""
+    if gone():
+        raise TitleGone(item.id)
     sdir = Path(lib.source.record_dir)
     if staged_source and not place(staging / "source", sdir):
         if not (sdir / SUMS).is_file():
@@ -720,7 +732,7 @@ def _into_the_record(
 def _add_package(
     item: ClaimedItem, lib: ItemLibrary, inputs: PackageInputs, *, options: PackageOptions,
     language_whitelist: list[str] | None, keep_original_if_single: bool,
-    handoff: str | None,
+    handoff: str | None, gone: Callable[[], bool],
 ) -> Placed:
     """Add a package to a version folder that holds only its original
     (build mode add), its version.json as it is, never written again:
@@ -790,6 +802,8 @@ def _add_package(
         problem = verify_chain(vstage, VERSION_RECORD)
         if problem is not None:
             raise PackageError(f"the staged package is not whole: {problem}")
+        if gone():
+            raise TitleGone(item.id)
         note_missing(staging, built.missing)
         _add_into(vstage, vdir, version, _package_parts(vstage))
     except Exception:
@@ -1197,7 +1211,7 @@ def version_payload(lib: ItemLibrary, placed: Placed, source: dict[str, Any]) ->
 
 # ---------------------------------------------------------------- takein
 
-def take_in(item: ClaimedItem) -> Placed:
+def take_in(item: ClaimedItem, *, gone: Callable[[], bool] = lambda: False) -> Placed:
     """Take an item's original into a version folder of its own, with no
     package (build mode takein), in package_version's steps but those of
     the package: the staging folder; the source record in
@@ -1211,7 +1225,8 @@ def take_in(item: ClaimedItem) -> Placed:
     package is added to it, and the original's fixity is its source
     record's. A version folder already there as a takein leaves it is the
     work of a run whose handover was lost, and is reported again; any
-    other fails the run, and is never written over."""
+    other fails the run, and is never written over. `gone`: as
+    package_version's."""
     lib = _library(item)
     if lib.build.mode != TAKEIN:
         raise PackageError(f"the worker record's build mode is {lib.build.mode!r}, not takein")
@@ -1236,7 +1251,7 @@ def take_in(item: ClaimedItem) -> Placed:
         source, _copies, staged_source = _source_of(item, lib, staging, probe, fixity, now)
         (staging / "version" / VERSION_RECORD).write_bytes(
             rec.json_bytes(records.version_record(lib, source, probe, now)))
-        if not _into_the_record(item, lib, staging, staged_source):
+        if not _into_the_record(item, lib, staging, staged_source, gone):
             return _taken_in_there(item)
     except Exception:
         remove_staging(staging)

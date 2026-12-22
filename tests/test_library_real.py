@@ -112,6 +112,9 @@ class Catalog:
 
     upsert_extra_step = upsert_step
 
+    def title_gone(self, _id: str, **_kw: object) -> bool:
+        return False
+
     def packaging_complete_v2(self, _id: str, payload: dict) -> Handover:
         self.handovers.append(payload)
         return Handover(True, 200, {"current": True}, None)
