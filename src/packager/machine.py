@@ -58,18 +58,40 @@ def out_of_memory(error: BaseException) -> bool:
                for e in _chain(error))
 
 
+class FolderMissing(FileNotFoundError):
+    """A folder runs build under is not there, and may not be made."""
+
+
+def make_folder(folder: Path) -> None:
+    """Make a folder that runs build under, where it is not there yet: only
+    where the folder above it is there and holds something. The mount point
+    of a share that is gone is an empty folder, or none, and a folder made
+    in it would pass for the share. Raises FolderMissing where it may not be
+    made."""
+    if folder.exists():
+        return
+    above = folder.parent
+    if not above.exists() or not any(above.iterdir()):
+        raise FolderMissing(errno.ENOENT, os.strerror(errno.ENOENT), str(folder))
+    folder.mkdir(exist_ok=True)
+
+
+def make_below(top: Path, folder: Path) -> None:
+    """Make `folder`, and what is missing between it and `top`, one level at a
+    time, and never `top` itself: a run whose `top` has gone ends there, as
+    one whose disk went away."""
+    for name in folder.relative_to(top).parts:
+        top = top / name
+        top.mkdir(exist_ok=True)
+
+
 def _unwritable(folders: Iterable[Path], room: int) -> str | None:
     """Why a run can't write what it builds in one of the folders; None when
     each takes a file and has `room` bytes free, or its share of a small
-    disk. A folder that is not there is made only beside something else: the
-    mount point of a share that is gone is an empty folder, or none, and one
-    made in it would pass for the share."""
+    disk. A folder that is not there is made as make_folder does."""
     for folder in folders:
         try:
-            if not folder.exists():
-                if not folder.parent.exists() or not any(folder.parent.iterdir()):
-                    return f"folder missing: {folder} (a new volume needs it made once)"
-                folder.mkdir(exist_ok=True)
+            make_folder(folder)
             with tempfile.TemporaryFile(dir=folder, prefix=".packager-") as f:
                 f.write(b"\0" * 65536)
                 f.flush()
@@ -78,6 +100,9 @@ def _unwritable(folders: Iterable[Path], room: int) -> str | None:
                 disk = shutil.disk_usage(folder)
                 if disk.free < min(room, disk.total // ROOM_SHARE):
                     return f"{os.strerror(errno.ENOSPC)}: {folder}"
+        except FolderMissing:
+            return (f"folder missing: {folder} (check the mount: {folder.parent} is empty "
+                    f"or not there)")
         except OSError as e:
             return f"{e.strerror or type(e).__name__}: {folder}"
     return None

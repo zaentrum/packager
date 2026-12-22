@@ -288,8 +288,9 @@ class Mkvtoolnix:
         if args[0] == "mkvmerge":
             return subprocess.CompletedProcess(args, 0, json.dumps(self.ident), "")
         assert args[0] == "mkvextract", args
+        self.cwd = Path(kw["cwd"])
         for spec in args[3:]:
-            dest = Path(spec.split(":", 1)[1])
+            dest = self.cwd / spec.split(":", 1)[1]
             if int(dest.stem) not in self.missing:
                 dest.write_bytes(b"\x00\x00\x01\xba")
                 dest.with_suffix(".idx").write_text(
@@ -309,9 +310,11 @@ def test_vobsub_tracks_are_one_mkvextract_run_over_the_source(
         SRC, _probe("dvd_subtitle", "dvd_subtitle", "dvd_subtitle"), subs)
     assert tools.runs == [
         ["mkvmerge", "-J", str(SRC)],
-        ["mkvextract", str(SRC), "tracks",
-         f"1:{subs / '0.sub'}", f"2:{subs / '1.sub'}", f"3:{subs / '2.sub'}"],
+        ["mkvextract", str(SRC), "tracks", "1:0.sub", "2:1.sub", "3:2.sub"],
     ]
+    # In the folder, with bare names: mkvextract makes what is missing of a
+    # path, up to the mount point of a share that is gone.
+    assert tools.cwd == subs
     assert [(e["id"], e["path"], e["format"], e["forced"]) for e in entries] == [
         ("sub0", "subs/0.idx", "vobsub", False), ("sub1", "subs/1.idx", "vobsub", True),
         ("sub2", "subs/2.idx", "vobsub", False)]

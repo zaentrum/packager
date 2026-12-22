@@ -10,6 +10,7 @@ import errno
 import os
 import shutil
 import threading
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
@@ -370,7 +371,145 @@ def test_an_empty_mount_point_is_not_the_share(
     assert len(rig.broker.stop.waited) == 5
     rig.ended_well()
     said = {e["reason"] for e in logs if e["event"] == "packager.not_ready"}
-    assert said == {f"folder missing: {_built_under(rig)} (a new volume needs it made once)"}
+    under = _built_under(rig)
+    assert said == {f"folder missing: {under} (check the mount: {under.parent} is empty or "
+                    f"not there)"}
+
+
+# ------------------------------------------- what a run may make on the share
+
+def _source_elsewhere(rig: Rig, tmp_path: Path) -> None:
+    """The title's files on another volume than the package store, and no
+    handoff on the store."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    record = rig._record
+    record["path"] = str(shutil.copy(record["path"], elsewhere))
+    for sidecar in record.get("subtitleFiles", []):
+        sidecar["path"] = str(shutil.copy(sidecar["path"], elsewhere))
+    library._remove(rig.share.lib / "packages")
+    rig.catalog.steps["transcode"] = "not_applicable"
+
+
+def _share_goes(rig: Rig, tmp_path: Path) -> Callable[[], None]:
+    """Take the share away when asked, once, leaving its empty mount point; it
+    is back at the third wait."""
+    away = tmp_path / "away"
+    gone: list[bool] = []
+
+    def goes() -> None:
+        if not gone:
+            gone.append(True)
+            rig.share.lib.rename(away)
+            rig.share.lib.mkdir()
+
+    def on_wait(waits: int) -> None:
+        # Nothing in the bare mount point, and nothing recorded.
+        assert list(rig.share.lib.iterdir()) == []
+        assert rig.broker.committed == 0 and rig.catalog.rows == 0
+        assert rig.catalog.steps.get(rig.step) != "done" and rig.catalog.errors == []
+        if waits == 3:
+            rig.share.lib.rmdir()
+            away.rename(rig.share.lib)
+
+    rig.broker.stop.on_wait = on_wait
+    return goes
+
+
+def _packaged_after_three_waits(rig: Rig) -> None:
+    assert len(rig.broker.stop.waited) == 3
+    assert rig.package_whole() and rig.catalog.rows == 1 and rig.broker.committed == 1
+    assert rig.catalog.steps[rig.step] == "done" and rig.catalog.errors == []
+
+
+@rigs(ALL)
+def test_a_share_that_goes_away_once_the_run_began_gets_no_folder(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The package store's title has its files elsewhere: they would build.
+    if not rig.v2:
+        _source_elsewhere(rig, tmp_path)
+    goes = _share_goes(rig, tmp_path)
+    real = KatalogClient._put_step
+
+    def put_step(self, path, status, *args, **ids):
+        answer = real(self, path, status, *args, **ids)
+        if status == "in_progress":
+            goes()
+        return answer
+
+    monkeypatch.setattr(KatalogClient, "_put_step", put_step)
+    rig.run()
+    _packaged_after_three_waits(rig)
+
+
+@rigs(ITEMS)
+def test_a_share_that_goes_away_during_the_build_gets_no_folder(
+    rig: Rig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not rig.v2:
+        _source_elsewhere(rig, tmp_path)
+    goes = _share_goes(rig, tmp_path)
+    real = pk._prepare_source
+
+    def prepare(*args, **kwargs):
+        goes()                       # the subtitles' folder is made after this
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pk, "_prepare_source", prepare)
+    rig.run()
+    _packaged_after_three_waits(rig)
+
+
+@rigs(["item-v1", "extra-v1"])
+def test_a_new_volume_that_holds_the_titles_files_needs_no_folder_made(rig: Rig) -> None:
+    library._remove(rig.share.lib / "packages")              # no store, no handoff
+    rig.catalog.steps["transcode"] = "not_applicable"
+    rig.run()
+    assert rig.broker.stop.waited == [] and rig.package_whole()
+    assert rig.catalog.steps[rig.step] == "done" and rig.catalog.errors == []
+
+
+@pytest.mark.parametrize("above", ["empty", "not there"])
+def test_no_folder_is_made_in_a_bare_mount_point(tmp_path: Path, above: str) -> None:
+    mount = tmp_path / "katalog"
+    if above == "empty":
+        mount.mkdir()
+    with pytest.raises(machine.FolderMissing):
+        machine.make_folder(mount / "packages")
+    assert [p.name for p in tmp_path.rglob("*")] == (["katalog"] if above == "empty" else [])
+    mount.mkdir(exist_ok=True)
+    (mount / "movies").mkdir()                               # the volume holds something
+    machine.make_folder(mount / "packages")
+    assert (mount / "packages").is_dir()
+
+
+def test_the_levels_below_a_folder_never_bring_it_back(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        machine.make_below(tmp_path / "gone", tmp_path / "gone" / "movies" / "f0")
+    assert list(tmp_path.iterdir()) == []
+    machine.make_below(tmp_path, tmp_path / "movies" / "f0")
+    machine.make_below(tmp_path, tmp_path / "movies" / "f0")          # there already
+    assert (tmp_path / "movies" / "f0").is_dir()
+
+
+_WITH_A_SUBTITLE = pk._Probe(
+    container="matroska,webm", duration_ms=600_000, video={"index": 0}, audio=[],
+    subtitles=[{"index": 1, "codec_name": "subrip"}], video_index=0)
+
+
+@pytest.mark.parametrize("writes", [
+    lambda stage: pk._extract_subtitles(Path("/m/src.mkv"), _WITH_A_SUBTITLE, stage / "subs"),
+    lambda stage: pk._convert_subtitle_files([None], stage / "subs", stage, first=0),
+    lambda stage: pk._generate_trickplay(Path("/m/src.mkv"), _WITH_A_SUBTITLE, stage / "trickplay"),
+    lambda stage: pk._run_shaka_packager(Path("/m/v0.mp4"), [], [], [], stage),
+], ids=["subtitles", "subtitle files", "trickplay", "hls"])
+def test_a_staging_folder_that_is_gone_is_not_made_again(
+    tmp_path: Path, writes: Callable[[Path], object],
+) -> None:
+    with pytest.raises(FileNotFoundError):
+        writes(tmp_path / "gone" / ".staging")
+    assert list(tmp_path.iterdir()) == []
 
 
 @rigs(ITEMS)

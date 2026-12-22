@@ -331,7 +331,30 @@ def test_a_chain_that_never_closed(tmp_path: Path) -> None:
                                                                 "version.json")
 
 
+@pytest.mark.parametrize("mount", ["empty", "not there"])
+def test_the_work_root_is_made_beside_something_only(tmp_path: Path, mount: str) -> None:
+    lib = tmp_path / "library"
+    if mount == "empty":
+        lib.mkdir()                              # the share is gone: its mount point
+    staging = lib / ".work" / "staging" / VERSION
+    with pytest.raises(FileNotFoundError):
+        library.open_staging(staging)
+    assert [p.name for p in tmp_path.rglob("*")] == (["library"] if mount == "empty" else [])
+    (lib / "movies").mkdir(parents=True)         # a volume that holds something
+    library.open_staging(staging)
+    assert [p.name for p in staging.iterdir()] == [pk.SENTINEL]
+
+
 # ---------------------------------------------------------------- placing
+
+def test_nothing_is_made_for_a_staged_folder_that_is_gone(tmp_path: Path) -> None:
+    lib = tmp_path / "library"
+    lib.mkdir()
+    staged = lib / ".work" / "staging" / VERSION / "version"
+    with pytest.raises(FileNotFoundError):
+        library.place(staged, lib / "movies" / "f0" / "f001" / "versions" / VERSION)
+    assert list(lib.iterdir()) == []
+
 
 def test_a_staged_folder_is_renamed_into_place(tmp_path: Path) -> None:
     staged = tmp_path / ".work" / "staging" / VERSION / "version"

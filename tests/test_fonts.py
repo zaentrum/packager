@@ -206,6 +206,18 @@ def test_an_original_without_fonts_is_read_once_and_gives_none(
     assert not (tmp_path / "subs").exists()
 
 
+def test_the_fonts_never_bring_a_staging_folder_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    # The share went away under the run: nothing is made where it was.
+    Tools(monkeypatch, [_attachment(3, "a.ttf", "font/ttf", len(SANS))], {3: SANS})
+    work = tmp_path / "work"
+    work.mkdir()
+    with pytest.raises(FileNotFoundError):
+        pk._extract_fonts(ORIGINAL, tmp_path / "gone" / ".staging" / "subs", work)
+    assert not (tmp_path / "gone").exists()
+
+
 def test_a_font_not_written_whole_or_of_no_bytes_is_left_out_and_said(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:

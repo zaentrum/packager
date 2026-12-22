@@ -86,6 +86,7 @@ from .katalog import (
     ExtraLibrary,
     ItemLibrary,
 )
+from .machine import make_below, make_folder
 from .packager import (
     _SUBTITLE_FILE_MAX_BYTES,
     SENTINEL,
@@ -161,7 +162,9 @@ def open_staging(staging_dir: Path, run: dict[str, Any] | None = None) -> None:
         if not releasable(staging_dir):
             raise PackageError(kept(staging_dir))
         shutil.rmtree(staging_dir)
-    staging_dir.mkdir(parents=True)
+    work_root = staging_dir.parents[1]      # <workRoot>/staging/<version or extra>
+    make_folder(work_root)                  # a new volume has none yet
+    make_below(work_root, staging_dir)
     (staging_dir / SENTINEL).write_bytes(rec.json_bytes({
         "startedAt": utc_now(), "pid": os.getpid(), "host": socket.gethostname(),
         **(run or {}),
@@ -430,10 +433,13 @@ def verify_chain(folder: Path, record: str, dirs: tuple[str, ...] = rec.PACKAGE_
 def place(staged: Path, target: Path) -> bool:
     """Rename a staged folder into the record, in one step, never over
     anything: False when the target is there already, whole or not (the
-    caller says which it may be). Its parent is made as needed."""
-    target.parent.mkdir(parents=True, exist_ok=True)
+    caller says which it may be). Its parent is made as needed, below what
+    the two paths share: with the staged folder gone, nothing is made."""
     if os.path.lexists(target):
         return False
+    if not os.path.lexists(staged):
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(staged))
+    make_below(Path(os.path.commonpath([staged, target])), target.parent)
     try:
         os.rename(staged, target)
     except OSError as e:

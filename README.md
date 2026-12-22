@@ -107,20 +107,23 @@ itself, it is: the packager can't tell it from a new one. Only where runs
 build is looked at: with the originals' share alone gone, a title fails with
 `source file missing`.
 
-A new volume needs nothing made by hand. The first run with a title to write
-makes the package store's folder: the transcoder's, with its handoff, or the
-packager's own, for a title the transcoder had nothing to encode for. Neither
-asks first whether the volume is the share: a run whose files are there
-writes into whatever is mounted.
+A new volume that holds something, the originals, say, needs nothing made by
+hand. The first run with a title to write makes the package store's folder:
+the transcoder's, with its handoff, or the packager's own, for a title the
+transcoder had nothing to encode for.
 
-A run that has failed already, or whose files are not there, on a volume that
-holds nothing is another matter. That volume looks like a share that is gone,
-so the packager makes no folder, the event waits, and `packager.not_ready`
-says `folder missing: /var/lib/katalog/packages (a new volume needs it made
-once)`. Where a share is gone, bring it back and make nothing: a folder made
-in the empty mount point passes for the share. Where the volume is in fact
-new, make the folder once, on the mounted volume, writable for the workers'
-user:
+The packager makes that folder, and a library's work tree, only where the
+folder above it is there and holds something. An empty folder, or none, is
+what the mount point of a share that is gone looks like: nothing is made in
+it, the run ends as one whose disk went away, the event waits, and
+`packager.not_ready` says `folder missing: /var/lib/katalog/packages (check
+the mount: /var/lib/katalog is empty or not there)`. Below the store or the
+work tree a run makes folders one level at a time, so one that goes away
+during a run is not made again.
+
+Check the mount first, and bring back a share that is gone. Only a volume
+that is mounted, is the right one and holds nothing at all needs a hand: put
+the store's folder on it once, writable for the workers' user:
 
 ```sh
 mkdir -m 775 /var/lib/katalog/packages

@@ -82,6 +82,7 @@ import structlog
 from . import hdr10, hls, regions
 from . import libv2_records as rec
 from .fonts import font_format, font_names
+from .machine import make_below, make_folder
 from .renditions import (
     PACKAGE_EXTRA,
     REENCODE,
@@ -921,7 +922,8 @@ def _open_staging(out_root: Path, grace_seconds: float) -> Path:
     that crashed; an item packages on one replica at a time, as its
     events share a Kafka partition) and the packages it replaced whose
     grace period is over."""
-    out_root.mkdir(parents=True, exist_ok=True)
+    make_folder(PACKAGES_ROOT)              # a new volume has none yet
+    make_below(PACKAGES_ROOT, out_root)
     _remove_replaced(out_root, grace_seconds)
     stage = out_root / STAGING_DIR
     if os.path.lexists(stage):
@@ -3713,7 +3715,7 @@ def _extract_subtitles(
     default flag doesn't count."""
     if not probe.subtitles:
         return []
-    subs_dir.mkdir(parents=True, exist_ok=True)
+    subs_dir.mkdir(exist_ok=True)
     codecs = [s.get("codec_name", "") for s in probe.subtitles]
     sidecars = [_sidecar(i, codec) for i, codec in enumerate(codecs)]
     timeout = min(_SUBS_TIMEOUT + _SUBS_TIMEOUT_PER_SECOND * max(probe.duration_ms, 0) / 1000,
@@ -3892,11 +3894,13 @@ def _extract_vobsubs(src: Path, subs_dir: Path, cs: list[_Sidecar],
             continue
         idx = subs_dir / c.name
         attempted.append((c, [idx, idx.with_suffix(".sub")]))
-        specs.append(f"{stream}:{idx.with_suffix('.sub')}")
+        specs.append(f"{stream}:{idx.with_suffix('.sub').name}")
     if not specs:
         return set()
+    # Run in the folder, with bare names: mkvextract makes what is missing of
+    # an output's path, the whole way down.
     # Exit code 1 is mkvextract's warning: what it wrote is checked below.
-    run = subprocess.run(["mkvextract", str(src), "tracks", *specs],
+    run = subprocess.run(["mkvextract", str(src), "tracks", *specs], cwd=str(subs_dir),
                          capture_output=True, text=True)
     out: set[int] = set()
     for c, pair in attempted:
@@ -4304,7 +4308,7 @@ def _convert_subtitle_files(
     out, one across 0 starts at 0 (_clip_before_zero, _shift_ass); a file
     nothing moves is converted, and its script kept, as it always was."""
     if files:
-        subs_dir.mkdir(parents=True, exist_ok=True)
+        subs_dir.mkdir(exist_ok=True)
     out: list[dict[str, Any]] = []
     for k, f in enumerate(files):
         n = first + k
@@ -4576,7 +4580,8 @@ def _extract_fonts(original: Path, subs_dir: Path, tmpdir: Path) -> list[dict[st
         data = path.read_bytes()
         fmt = font_format(data)
         rel = f"{FONTS_DIR}/{len(out)}.{fmt or 'bin'}"
-        (subs_dir / FONTS_DIR).mkdir(parents=True, exist_ok=True)
+        subs_dir.mkdir(exist_ok=True)       # a source with fonts and no subtitle
+        (subs_dir / FONTS_DIR).mkdir(exist_ok=True)
         (subs_dir / rel).write_bytes(data)
         names = font_names(data)
         log.info("packager.fonts.font", index=s["index"], path=f"subs/{rel}", format=fmt,
@@ -4631,7 +4636,7 @@ def _generate_trickplay(src: Path, probe: _Probe, out_dir: Path) -> dict[str, An
         log.info("packager.trickplay.skip_short", duration_ms=probe.duration_ms)
         return None
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(exist_ok=True)
     sprite_template = out_dir / "sprite-%04d.jpg"
     # ffmpeg filter: sample 1 frame per interval, scale to fit a 320x180
     # box (preserving aspect ratio), pad to exact 320x180, then tile
@@ -4892,7 +4897,7 @@ def _run_shaka_packager(
     primary MP4 has video at index 0, stereo tracks at 1..N and the
     surround tracks after them."""
     hls_dir = out_root / "hls"
-    hls_dir.mkdir(parents=True, exist_ok=True)
+    hls_dir.mkdir(exist_ok=True)
 
     descriptors = [
         ",".join([
