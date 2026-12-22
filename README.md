@@ -72,15 +72,17 @@ again for it, and nothing is deleted.
 The step that fails is the job's own, `package` or `takein`, and never one
 that is finished already. No end but a recorded `done` deletes a handoff,
 so a retry finds it. `in_progress` is a sign of life, not a result: it is
-sent when a run begins, and repeated only while the packager can't work
+sent when a run begins, once more before a title's library run writes into
+the record, and while the packager can't work
 ([below](#when-the-packager-cant-work)).
 
 Its one answer that counts is for a title removed meanwhile: a 404
 `no such item` ends the run, with nothing written, the message done and
 `packager.item.gone` in the log. A run that writes into the library asks
-again right before the first thing goes into it (for an `add`, the package),
-so a removed title gets no folder there and its original stays where it is.
-Any other answer, and none, ends no run.
+again right before the first thing goes into it (for an `add`, the package):
+told then that the title is gone, that run makes no folder for it, and its
+original stays where it is. An extra's run neither looks at the answer nor
+asks a second time. Any other answer, and none, ends no run.
 
 A `failed` that meets a 500 for five minutes is followed by an
 `in_progress` whose details say that the failure was not recorded. Once the
@@ -198,6 +200,13 @@ out by rule and lacks nothing; a missing top rendition fails the step. On
 library v2 the run's sentinel keeps what its package lacks, so that a later run
 asks the same; a sentinel of an older packager does not say, and its handoff
 stays.
+
+To clear by hand one kept with `why` `the package lacks renditions it lists`
+or `nothing says the package holds every rendition it lists`, wait until the
+package step is `done` and no transcode or package of it is waiting or
+running, then remove the whole folder the log line names (`dir`), whose
+renditions only a new transcode makes again; one kept for another reason may
+be a newer encode's, so leave it.
 
 A takein, and a run that reports a version of an earlier encode, delete no
 handoff. The transcoder empties an inbox before it writes to it.
