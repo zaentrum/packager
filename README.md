@@ -77,7 +77,9 @@ a result.
 A `failed` that meets a 500 for five minutes is followed by an
 `in_progress` whose details say that the failure was not recorded. Once the
 catalog has taken that, the event is acked: its reaper takes a step that
-runs and says nothing more for dead, and retries it. What went wrong is in
+runs and says nothing more for dead (after two hours), and retries it. With
+the catalog's sweep off nothing is retried by itself; an admin can retry the
+step after the same two hours. What went wrong is in
 the log, with the event's partition and offset
 (`packager.catalog.failure_unrecorded`). While the catalog takes neither,
 both are sent again, without end: acked then, the title would wait for a run
@@ -89,6 +91,21 @@ seconds: the catalog looks at every file of a package-store package first.
 Nothing else waits. What the packager itself can't send (a value JSON has no
 form for) fails the step at once, and the next event goes on; a failure that
 can't be sent either is one log line, `packager.failure_unsendable`.
+
+### When the packager can't work
+
+What keeps every title from being packaged fails none of them. After a run
+that failed, or whose files are not there, the packager writes a small file
+where runs build (the temporary folder and the package store, or the v2
+work tree's staging folder). Where that fails, the share is gone, read-only
+or full: the event waits, uncommitted, with `packager.not_ready` in the log
+every 30 seconds, and the work starts again once the folder takes a file. So
+does an event whose run met a full disk while less than 10 GiB are free after
+its own files went; with more free, the title was too big for the disk, and
+its step fails. A program missing from the image is waited for in the same
+way. No memory may be one title's doing: it is tried again for five minutes,
+then the step fails. An address in `KATALOG_API_URL` or `OIDC_TOKEN_URL` that
+no call can use stops the packager at its start.
 
 Each wait is one log event with the title's id and the reason:
 `packager.catalog.unavailable` (a read) or `packager.catalog.unrecorded` (a
@@ -828,8 +845,8 @@ one step, so a reader sees all of it or nothing. A run:
    from it — the source block, and `original: {path, name}` when the run
    renamed the original into the version folder, for the catalog to move
    the item's path there as it records the version). Only a 2xx makes the
-   step `done`; then the sentinel goes, by itself, then the rest of the
-   staging folder and the handoff. A refusal
+   step `done`; then the handoff goes, then the sentinel, by itself, then
+   the rest of the staging folder. A refusal
    (409: a stale version; 422: a broken chain) fails the step and leaves
    the version where it is.
 
@@ -1028,6 +1045,7 @@ src/packager/renditions.py  # reads the transcoder handoff (renditions.json)
 src/packager/packager.py    # ffmpeg remux + shaka-packager + trickplay + subtitles + fonts
 src/packager/fonts.py       # what a font attachment is, and the names it answers to
 src/packager/hls.py         # master playlist assembly + RFC 8216 bit rates
+src/packager/machine.py     # what fails a run and is no title's fault: a full disk, a share that is gone
 src/packager/library.py     # library v2: staging, the chain, the renames into the record
 src/packager/records.py     # library v2: what source.json, version.json, package.json, extra.json say
 src/packager/libv2_records.py  # the schemas repository's record logic, vendored byte for byte

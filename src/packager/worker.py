@@ -73,6 +73,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+import httpx
 import structlog
 
 from . import library
@@ -93,6 +94,7 @@ from .katalog import (
     Unavailable,
     Unrecorded,
 )
+from .machine import NotReady, check, checked, out_of_memory
 from .packager import PACKAGES_ROOT, PackageOptions, StereoLoudness, package_item, probe_source
 from .renditions import (
     MADE_FROM_KEYS,
@@ -194,6 +196,8 @@ class Messages:
         self._owed: dict[tuple[int, int, bytes], Callable[[], object]] = {}
         # And how long a message has been waited on for a catalog's 500.
         self._errored: dict[tuple[int, int, bytes], float] = {}
+        # And what the machine must be able to do before it is tried again.
+        self._not_ready: dict[tuple[int, int, bytes], NotReady] = {}
 
     def handle(self, msg: Any, work: Callable[[], object], failed: Callable[[str], object],
                **ids: str) -> None:
@@ -203,9 +207,15 @@ class Messages:
         consumer keeps polling, and stays in its group. `failed` records on
         the job's own step that it could not be done, and why."""
         place = (msg.partition(), msg.offset(), msg.value())
+        if (waits_for := self._not_ready.get(place)) is not None:
+            if (why := waits_for.still()) is not None:
+                log.error(f"{self._event}.not_ready", **ids, reason=why)
+                self._again(msg)
+                return
+            del self._not_ready[place]
         try:
             try:
-                self._owed.get(place, work)()
+                self._do(self._owed.get(place, work))
             except (Unavailable, Unrecorded) as e:
                 if not self._waited_out(place, e):
                     raise
@@ -222,8 +232,9 @@ class Messages:
                 else:
                     # A read or a result failed for good. Nothing is deleted
                     # for it; only the failure is still owed.
-                    log.error(f"{self._event}.catalog.given_up", **ids, reason=e.reason)
-                    self._fail(place, failed, f"catalog: {e.reason}", ids)
+                    whose = "packager" if isinstance(e, NotReady) else "catalog"
+                    log.error(f"{self._event}.{whose}.given_up", **ids, reason=e.reason)
+                    self._fail(place, failed, f"{whose}: {e.reason}", ids)
             except Refused as e:
                 log.error(f"{self._event}.catalog.refused", **ids, reason=e.reason)
                 self._fail(place, failed, f"catalog: {e.reason}", ids)
@@ -233,6 +244,13 @@ class Messages:
                 # a poison loop (reprocessing wouldn't help).
                 log.exception(f"{self._event}.process_unexpected", **ids, error=str(e)[:300])
                 self._fail(place, failed, f"worker bug: {e}", ids)
+        except NotReady as e:
+            # No title could be packaged now. The work waits, and is not even
+            # tried, until the machine can do it.
+            log.error(f"{self._event}.not_ready", **ids, reason=e.reason)
+            self._not_ready[place] = e
+            self._again(msg)
+            return
         except Unavailable as e:
             log.error(f"{self._event}.catalog.unavailable", **ids, reason=e.reason)
             self._again(msg)
@@ -246,6 +264,17 @@ class Messages:
         self._errored.pop(place, None)
         self._consumer.commit(message=msg)
 
+    @staticmethod
+    def _do(work: Callable[[], object]) -> None:
+        try:
+            work()
+        except (Unavailable, Unrecorded, Refused):
+            raise
+        except Exception as e:
+            if out_of_memory(e):
+                raise NotReady("no memory", limited=True) from e
+            raise
+
     def _fail(self, place: tuple[int, int, bytes], failed: Callable[[str], object],
               reason: str, ids: dict[str, str]) -> None:
         # Owed from here on, whatever comes of sending it, with a wait of its
@@ -254,13 +283,18 @@ class Messages:
         self._errored.pop(place, None)
         try:
             self._owed[place]()
+        except (ValueError, TypeError, httpx.InvalidURL) as e:
+            # An id no call can name, so no title's: sending it again meets
+            # the same, and the next message would never be reached.
+            log.exception(f"{self._event}.failure_unsendable", **ids, reason=str(e)[:300],
+                          error=reason[:500], partition=place[0], offset=place[1])
         except (Unavailable, Unrecorded):
             raise
         except Exception as e:
-            # Our own fault again (an id no call can name): sending it again
-            # meets the same, and the next message would never be reached.
-            log.exception(f"{self._event}.failure_unsendable", **ids, reason=str(e)[:300],
-                          error=reason[:500], partition=place[0], offset=place[1])
+            # Anything else says nothing about this title, and would lose the
+            # next ones too: the failure stays owed.
+            log.exception(f"{self._event}.failure_unsent", **ids, error=str(e)[:300])
+            raise NotReady(type(e).__name__) from e
 
     def _again(self, msg: Any) -> None:
         rewind(self._consumer, msg)
@@ -384,6 +418,20 @@ def _process_one(
     A record with a library block packages into the library v2 tree
     (_process_library); one whose block can't be worked from fails the
     step, and is never packaged into the package store instead."""
+    with checked(_built_in(item)):
+        _package_one(item, client, options)
+
+
+def _built_in(item: ClaimedItem) -> Path:
+    """The folder a run of the item writes what it builds under."""
+    if item.library is not None:
+        return Path(item.library.build.staging_dir).parent
+    return _INBOX_ROOT.parent
+
+
+def _package_one(
+    item: ClaimedItem, client: KatalogClient, options: PackageOptions | None,
+) -> None:
     if item.library_error is not None:
         log.warning("packager.item.library_refused", item_id=item.id, error=item.library_error)
         client.upsert_step(item.id, "failed", error=item.library_error[:500])
@@ -396,12 +444,14 @@ def _process_one(
     try:
         inputs = resolve_inputs(inbox, item.path)
     except ContractError as e:
+        check(e, _built_in(item))
         log.warning("packager.item.bad_handoff", item_id=item.id, error=str(e))
         client.upsert_step(item.id, "failed", error=f"transcoder handoff: {e}"[:500])
         return
     if inputs.kind == "original" and client.get_steps(item.id).get(TRANSCODE_STEP) == "done":
         # Its handoff is gone: the original would be packaged over the
         # renditions that were encoded for it.
+        check(None, _built_in(item))
         log.warning("packager.item.handoff_missing", item_id=item.id)
         client.upsert_step(item.id, "failed", error=(
             f"the transcode step is done, but its handoff is not in {inbox}: "
@@ -424,6 +474,7 @@ def _process_one(
         # between the existence check and now. Don't keep retrying;
         # flag it so an operator can re-scan / re-run the transcoder.
         msg = f"source file missing: {effective_path}"
+        check(None, _built_in(item))
         log.warning("packager.item.missing_file", item_id=item.id, path=effective_path)
         client.upsert_step(item.id, "failed", error=msg)
         return
@@ -465,6 +516,7 @@ def _process_one(
             stereo=stereo,
         )
     except Exception as e:
+        check(e, _built_in(item))
         # package_item already wrote `.failed` to the package dir and
         # logged the trace; surface the message into the audit row so
         # ops can see why it failed without grepping pod logs.
@@ -578,6 +630,7 @@ def _process_library(
         return
     staging = Path(lib.build.staging_dir)
     if not library.restore_original(staging):
+        check(None, _built_in(item))
         log.error("packager.item.original_in_staging", item_id=item.id, staging=str(staging))
         client.upsert_step(item.id, "failed", error=library.kept(staging)[:500])
         return
@@ -587,6 +640,7 @@ def _process_library(
     try:
         inputs, inbox = library.handoff(lib.inbox_dir, legacy_inbox, original)
     except ContractError as e:
+        check(e, _built_in(item))
         log.warning("packager.item.bad_handoff", item_id=item.id, error=str(e))
         client.upsert_step(item.id, "failed", error=f"transcoder handoff: {e}"[:500])
         return
@@ -595,6 +649,7 @@ def _process_library(
         _finish_recorded(item, client, recorded, inbox, handoffs)
         return
     if inbox is None and client.get_steps(item.id).get(TRANSCODE_STEP) == "done":
+        check(None, _built_in(item))
         # Its handoff is gone: packaging the original instead would make a
         # package of another encode than the one the step reported.
         msg = (f"the transcode step is done, but its handoff is in neither {lib.inbox_dir} nor "
@@ -611,6 +666,7 @@ def _process_library(
              path=effective_path, source=inputs.kind, video_renditions=len(inputs.video),
              layout="v2", version_id=lib.build.version_id)
     if not os.path.exists(effective_path):
+        check(None, _built_in(item))
         log.warning("packager.item.missing_file", item_id=item.id, path=effective_path)
         client.upsert_step(item.id, "failed", error=f"source file missing: {effective_path}")
         return
@@ -625,6 +681,7 @@ def _process_library(
             language_whitelist=language_whitelist, keep_original_if_single=keep_original,
             handoff=handoff)
     except Exception as e:
+        check(e, _built_in(item))
         log.exception("packager.item.failed", item_id=item.id, error=str(e)[:300])
         client.upsert_step(item.id, "failed", error=str(e)[:500])
         return
@@ -709,6 +766,11 @@ def _process_takein(item: ClaimedItem, client: KatalogClient) -> None:
     no transcode and no handoff. A record whose block can't be worked from
     fails the step; one whose mode is not takein is another job's — the
     catalog sends the job its record names — and is only acked."""
+    with checked(_built_in(item)):
+        _take_one_in(item, client)
+
+
+def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
     if item.library_error is not None:
         log.warning("packager.takein.library_refused", item_id=item.id, error=item.library_error)
         client.upsert_step(item.id, "failed", error=item.library_error[:500], step=TAKEIN_STEP)
@@ -729,6 +791,7 @@ def _process_takein(item: ClaimedItem, client: KatalogClient) -> None:
         return
     staging = Path(lib.build.staging_dir)
     if not library.restore_original(staging):
+        check(None, _built_in(item))
         log.error("packager.item.original_in_staging", item_id=item.id, staging=str(staging))
         client.upsert_step(item.id, "failed", error=library.kept(staging)[:500], step=TAKEIN_STEP)
         return
@@ -736,6 +799,7 @@ def _process_takein(item: ClaimedItem, client: KatalogClient) -> None:
     log.info("packager.takein.start", item_id=item.id, title=item.title, type=item.type,
              path=original, version_id=lib.build.version_id)
     if not os.path.exists(original):
+        check(None, _built_in(item))
         log.warning("packager.item.missing_file", item_id=item.id, path=original)
         client.upsert_step(item.id, "failed", error=f"source file missing: {original}",
                            step=TAKEIN_STEP)
@@ -746,6 +810,7 @@ def _process_takein(item: ClaimedItem, client: KatalogClient) -> None:
     try:
         placed = library.take_in(item)
     except Exception as e:
+        check(e, _built_in(item))
         log.exception("packager.takein.failed", item_id=item.id, error=str(e)[:300])
         client.upsert_step(item.id, "failed", error=str(e)[:500], step=TAKEIN_STEP)
         return

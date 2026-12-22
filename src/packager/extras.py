@@ -68,6 +68,7 @@ import structlog
 from . import library
 from .events import build_consumer, is_retry, parse_envelope, parse_extra_id
 from .katalog import ClaimedExtra, Handover, KatalogClient
+from .machine import check, checked
 from .packager import (
     PACKAGES_ROOT,
     PackageOptions,
@@ -151,6 +152,21 @@ def _process_extra(
     block packages into its title's extras/<extraId>/ in the library v2
     tree instead (_process_extra_library); one whose block can't be worked
     from fails the step."""
+    with checked(_built_in(extra)):
+        _package_one_extra(extra, envelope, client, options)
+
+
+def _built_in(extra: ClaimedExtra) -> Path:
+    """The folder a run of the extra writes what it builds under."""
+    if extra.library is not None:
+        return Path(extra.library.staging_dir).parent
+    return _INBOX_ROOT.parent
+
+
+def _package_one_extra(
+    extra: ClaimedExtra, envelope: dict[str, Any], client: KatalogClient,
+    options: PackageOptions | None,
+) -> None:
     if extra.library_error is not None:
         log.warning("packager.extra.library_refused", extra_id=extra.id, error=extra.library_error)
         client.upsert_extra_step(extra.id, "failed", error=extra.library_error[:500])
@@ -177,6 +193,7 @@ def _process_extra(
     try:
         inputs = resolve_inputs(inbox, extra.path, PACKAGE_EXTRA)
     except ContractError as e:
+        check(e, _built_in(extra))
         log.warning("packager.extra.bad_handoff", extra_id=extra.id, error=str(e))
         client.upsert_extra_step(extra.id, "failed", error=f"transcoder handoff: {e}"[:500])
         return
@@ -197,6 +214,7 @@ def _process_extra(
         # it rather than retry blindly; the scanner marks a gone file
         # missing.
         msg = f"source file missing: {effective_path}"
+        check(None, _built_in(extra))
         log.warning("packager.extra.missing_file", extra_id=extra.id, path=effective_path)
         client.upsert_extra_step(extra.id, "failed", error=msg)
         return
@@ -228,6 +246,7 @@ def _process_extra(
     except Exception as e:
         # package_item wrote `.failed` into the extra's folder and logged
         # the trace; the live package, if any, is as it was.
+        check(e, _built_in(extra))
         log.exception("packager.extra.failed", extra_id=extra.id, error=str(e)[:300])
         client.upsert_extra_step(extra.id, "failed", error=str(e)[:500])
         return
@@ -282,6 +301,7 @@ def _process_extra_library(
         inputs, inbox = library.handoff(lib.inbox_dir, extra_inbox_dir(extra.id), extra.path,
                                         PACKAGE_EXTRA)
     except ContractError as e:
+        check(e, _built_in(extra))
         log.warning("packager.extra.bad_handoff", extra_id=extra.id, error=str(e))
         client.upsert_extra_step(extra.id, "failed", error=f"transcoder handoff: {e}"[:500])
         return
@@ -300,6 +320,7 @@ def _process_extra_library(
              path=effective_path, source=inputs.kind, video_renditions=len(inputs.video),
              layout="v2", extra_dir=lib.extra_dir)
     if not os.path.exists(effective_path):
+        check(None, _built_in(extra))
         log.warning("packager.extra.missing_file", extra_id=extra.id, path=effective_path)
         client.upsert_extra_step(extra.id, "failed", error=f"source file missing: {effective_path}")
         return
@@ -314,6 +335,7 @@ def _process_extra_library(
             language_whitelist=language_whitelist, keep_original_if_single=keep_original,
             track_languages=_track_languages(extra))
     except Exception as e:
+        check(e, _built_in(extra))
         log.exception("packager.extra.failed", extra_id=extra.id, error=str(e)[:300])
         client.upsert_extra_step(extra.id, "failed", error=str(e)[:500])
         return
