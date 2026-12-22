@@ -462,13 +462,21 @@ def _with_settings(options: PackageOptions | None, raw: dict[str, str]) -> Packa
     return replace(options, stereo_loudness=target)
 
 
+def _missing_details(missing: list[str] | None) -> str:
+    """Which listed renditions the package lacks, for a done step's details;
+    nothing where it lacks none, or nothing says."""
+    return f" missing={','.join(missing)}" if missing else ""
+
+
 def _details(manifest: dict[str, Any], seconds: float,
-             stereo: StereoLoudness | None = None) -> str:
+             stereo: StereoLoudness | None = None,
+             missing: list[str] | None = None) -> str:
     """The `done` step's details: the top rung's codec, the audio and
     subtitle counts and the run's seconds, the ladder and the 5.1 group
     where there are any. Read from a manifest or a package.json alike. Then
     what the stereo loudness did with the shown tracks (StereoLoudness:
-    st_lift= st_keep= st_skip=, or st=off), where this run made the package."""
+    st_lift= st_keep= st_skip=, or st=off), where this run made the package,
+    and the listed renditions it lacks (missing=)."""
     renditions = manifest.get("renditions") or {}
     video = renditions.get("video") or []
     surround = renditions.get("audioSurround") or []
@@ -479,6 +487,7 @@ def _details(manifest: dict[str, Any], seconds: float,
         + (f" vr={len(video)}" if len(video) > 1 else "")
         + (f" a51={len(surround)}" if surround else "")
         + (stereo.details if stereo is not None else "")
+        + _missing_details(missing)
     )
 
 
@@ -569,6 +578,7 @@ def _package_one(
 
     t0 = time.monotonic()
     stereo = StereoLoudness()
+    missing: list[str] = []
     try:
         manifest = package_item(
             # The source as the catalog has it: v0 (inputs.primary) may be
@@ -591,6 +601,7 @@ def _package_one(
             inputs=inputs,
             options=options,
             stereo=stereo,
+            missing=missing,
         )
     except Exception as e:
         check(e, _built_in(item))
@@ -623,6 +634,7 @@ def _package_one(
         + (f" vr={len(video_renditions)}" if len(video_renditions) > 1 else "")
         + (f" a51={len(surround_renditions)}" if surround_renditions else "")
         + stereo.details
+        + _missing_details(missing)
     )
     # Mirror the manifest into the catalog DB so the Object Page Files
     # facet picks up codec/resolution/bitrate + the packaged-asset row
@@ -633,7 +645,7 @@ def _package_one(
     payload = {**manifest, "source": source} if source else manifest
 
     def finish(_handed: Handover) -> None:
-        library.drop_handoff(inbox, handoff)
+        library.drop_handoff(inbox, handoff, missing)
         log.info(
             "packager.item.done",
             item_id=item.id,
@@ -766,7 +778,8 @@ def _process_library(
 
     payload = library.version_payload(
         lib, placed, _source_block(inputs, str(placed.original or original)))
-    details = _details(placed.package, seconds, placed.stereo)
+    details = _details(placed.package, seconds, placed.stereo,
+                       library.missing_of(Path(lib.build.staging_dir)))
     # Only one that was there already can be: this run's own is of this handoff.
     older = placed.reported_again and library.of_older_handoff(lib, inbox, handoff)
     packaged = library.packaged_handoff(lib.build.staging_dir, handoff)
@@ -819,7 +832,8 @@ def _finish_recorded(
                  reported_again=True)
 
     _item_result(item.id, client, lambda: Handover(True, 200, {}, None),
-                 f"version={version_id} recorded before a restart", finish, handoffs=handoffs)()
+                 f"version={version_id} recorded before a restart"
+                 + _missing_details(library.missing_of(staging)), finish, handoffs=handoffs)()
 
 
 def _finish_deleting(item: ClaimedItem) -> None:

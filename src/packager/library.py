@@ -44,8 +44,9 @@ packager never works one out. The catalog writes everything else in the
 title's folder (item.json, metadata.json, events/).
 
 Staging: `<stagingDir>/` holds the run's sentinel `.packaging`
-({startedAt, pid, host}, and what it works from: {mode, sourceId,
-handoff}) beside what it builds, `source/` and `version/`
+({startedAt, pid, host}, what it works from: {mode, sourceId,
+handoff}, and, once built, {missing}: the listed renditions the package
+lacks) beside what it builds, `source/` and `version/`
 for an item, `extra/` for an extra, so the sentinel never enters the
 record. A run starts by removing what an earlier run of the same version
 left there. The startup sweep removes entries of runs that started more
@@ -183,6 +184,33 @@ def run_of(staging_dir: Path) -> dict[str, Any] | None:
     if not isinstance(doc, dict) or doc.get("handoff", UNREADABLE) == UNREADABLE:
         return None
     return doc
+
+
+def note_missing(staging_dir: Path, missing: tuple[str, ...] | None) -> None:
+    """Keep in the run's sentinel which listed renditions the package it
+    built lacks (packager.Built.missing), for whoever deletes the handoff,
+    this run or a later one (missing_of). None: nothing says, for a
+    package in place that this run did not build. Before the package goes
+    into the record; in one rename, so a run that dies leaves a sentinel
+    that says the old thing or the new."""
+    sentinel = staging_dir / SENTINEL
+    doc = json.loads(sentinel.read_bytes())
+    doc.pop("missing", None)
+    if missing is not None:
+        doc["missing"] = list(missing)
+    draft = staging_dir / f"{SENTINEL}.tmp"
+    draft.write_bytes(rec.json_bytes(doc))
+    os.replace(draft, sentinel)
+
+
+def missing_of(staging_dir: Path) -> list[str] | None:
+    """The listed renditions the package built in this staging folder
+    lacks; None when its sentinel does not say (an older packager's, one
+    that is gone or can't be read, a package the run did not build)."""
+    missing = (run_of(staging_dir) or {}).get("missing")
+    if not isinstance(missing, list) or not all(isinstance(m, str) for m in missing):
+        return None
+    return missing
 
 
 def recorded_run(lib: ItemLibrary, handoff: str | None) -> Path | None:
@@ -624,7 +652,9 @@ def _stage_version(
     if problem is not None:
         raise PackageError(f"the staged version is not whole: {problem}")
 
+    note_missing(staging, built.missing)
     if not _into_the_record(item, lib, staging, staged_source):
+        note_missing(staging, None)           # another run's version
         return _version_there(item)
     log.info("packager.library.version", item_id=item.id, version_id=vid, package_id=package_id,
              source_recorded_now=staged_source, files=package["checksums"]["files"],
@@ -754,6 +784,7 @@ def _add_package(
         problem = verify_chain(vstage, VERSION_RECORD)
         if problem is not None:
             raise PackageError(f"the staged package is not whole: {problem}")
+        note_missing(staging, built.missing)
         _add_into(vstage, vdir, version, _package_parts(vstage))
     except Exception:
         if _package_parts(vdir):
@@ -1288,7 +1319,9 @@ def package_extra(
         problem = verify_chain(xstage, EXTRA_RECORD, rec.EXTRA_DIRS)
         if problem is not None:
             raise PackageError(f"the staged extra is not whole: {problem}")
+        note_missing(staging, built.missing)
         if not place(xstage, xdir):
+            note_missing(staging, None)       # another run's extra
             return _extra_there(extra)
     except Exception:
         remove_staging(staging)
@@ -1343,9 +1376,11 @@ def finish(staging_dir: str, inbox: Path | None = None, handoff: str | None = No
     short (worker._finish_deleting). Then the sentinel, by itself: in a
     folder that can't be removed it would pass the next run asked for, of
     the same handoff or of none, for this one (recorded_run), and nothing
-    would be packaged."""
+    would be packaged. What the package lacks is what the sentinel of the
+    run that built it says (missing_of)."""
     # An extra's note has no mode: its next start only acks, and ends nothing.
-    drop_handoff(inbox, handoff, named="mode" in (run_of(Path(staging_dir)) or {}))
+    drop_handoff(inbox, handoff, missing_of(Path(staging_dir)),
+                 named="mode" in (run_of(Path(staging_dir)) or {}))
     sentinel = Path(staging_dir) / SENTINEL
     try:
         sentinel.unlink(missing_ok=True)
@@ -1354,12 +1389,18 @@ def finish(staging_dir: str, inbox: Path | None = None, handoff: str | None = No
     remove_staging(Path(staging_dir))
 
 
-def drop_handoff(inbox: Path | None, handoff: str | None, *, named: bool = False) -> None:
+def drop_handoff(
+    inbox: Path | None, handoff: str | None, missing: list[str] | None, *, named: bool = False,
+) -> None:
     """Remove the handoff a run packaged, once the catalog has recorded the
     package and the step: the one it read (its handoff_id) and no other. An
     inbox that holds another by now, or none (the transcoder empties it, and
     writes renditions.json last), is a newer encode's, and stays. So does
-    one that nothing says was packaged (UNREADABLE). Best effort: the
+    one that nothing says was packaged (UNREADABLE), and one whose package
+    lacks a rendition it lists (`missing`, packager.Built.missing), or where
+    nothing says that it lacks none (None): the handoff is then the only
+    place the rendition may still be had from. The one place the packager
+    deletes a handoff. Best effort: the
     transcoder empties an inbox before it writes to it. `named`: a sentinel
     names the handoff, so the file that tells which it is goes last, and a
     crash in between leaves an inbox the next start still knows. Without one
@@ -1371,6 +1412,12 @@ def drop_handoff(inbox: Path | None, handoff: str | None, *, named: bool = False
                     why="nothing says it is the handoff that was packaged")
     elif handoff_id(inbox) != handoff:
         log.warning("packager.inbox.kept", dir=str(inbox), why="not the handoff that was packaged")
+    elif missing is None:
+        log.warning("packager.inbox.kept", dir=str(inbox),
+                    why="nothing says the package holds every rendition it lists")
+    elif missing:
+        log.warning("packager.inbox.kept", dir=str(inbox),
+                    why="the package lacks renditions it lists", missing=missing)
     elif not (_remove_named(inbox) if named else _remove_unnamed(inbox)):
         log.warning("packager.inbox.cleanup_failed", dir=str(inbox))
 

@@ -515,9 +515,12 @@ def package_item(
     trickplay: bool = True,
     manifest_extra: dict[str, Any] | None = None,
     stereo: StereoLoudness | None = None,
+    missing: list[str] | None = None,
 ) -> dict[str, Any]:
     """Package one item synchronously. Returns the written manifest; a
-    `stereo` given is set to what the stereo loudness did (StereoLoudness).
+    `stereo` given is set to what the stereo loudness did (StereoLoudness),
+    and a `missing` given gets the listed renditions the package lacks
+    (Built.missing).
 
     The new package is built in the item folder's staging folder and
     swapped in only once it is complete; until then an existing package
@@ -603,6 +606,8 @@ def package_item(
         replaced = _swap_in(out_root, stage)
         if stereo is not None and built.stereo is not None:
             vars(stereo).update(vars(built.stereo))
+        if missing is not None:
+            missing.extend(built.missing)
         log.info("packager.complete", item_id=item_id, dir=str(out_root),
                  replaced=[p.name for p in replaced] or None)
         _remove_after(replaced, options.old_package_grace_seconds)
@@ -674,11 +679,14 @@ class Built:
     made from (with the catalog's track languages), and the subtitle file
     next to the source each of its subtitles from one was converted from,
     by subtitle id ("sub3"); and what the stereo loudness did (in no record:
-    the done step's details)."""
+    the done step's details). missing: the renditions the handoff lists that
+    the package lacks because their file is not there or can't be read or
+    remuxed, by the list's names."""
     manifest: dict[str, Any]
     probe: _Probe
     from_files: dict[str, _SubtitleFile]
     stereo: StereoLoudness | None = None
+    missing: tuple[str, ...] = ()
 
 
 def build_package(
@@ -784,8 +792,9 @@ def build_package(
         )
         stereo = _stereo_loudness_of(audio_meta, options.stereo_loudness)
         videos = [_StagedVideo(inputs.primary, packaging_source, probe)]
+        missing = list(inputs.missing)
         for rung in inputs.video[1:]:
-            staged = _remux_video(rung, tmpdir, inputs.timestamp_offset, codecs)
+            staged = _remux_video(rung, tmpdir, inputs.timestamp_offset, codecs, missing=missing)
             if staged is not None:
                 videos.append(staged)
         # On the remux's origin (_origin): the first video frame at 0, or
@@ -894,7 +903,7 @@ def build_package(
     # fails the run before anything is put in place or handed over.
     check_made_from(inputs.contract.get("source"), Path(source_path),
                     PACKAGE_EXTRA if item_type == "extra" else REENCODE)
-    return Built(manifest, probe, from_files, stereo)
+    return Built(manifest, probe, from_files, stereo, tuple(missing))
 
 
 def _open_staging(out_root: Path, grace_seconds: float) -> Path:
@@ -2375,19 +2384,29 @@ class _StagedVideo:
 
 def _remux_video(
     rung: VideoInput, tmpdir: Path, ts_offset: float, codecs: tuple[str, ...] = VIDEO_CODECS,
+    *, missing: list[str] | None = None,
 ) -> _StagedVideo | None:
     """Stream-copy a lower rung's video into an MP4 for shaka, on the
     shared timeline (_origin of its own timeline: a contract's rung keeps
     it, -copyts). A rung that can't be packaged (or whose codec isn't
     one of `codecs`) is skipped (logged): the item still gets its top
-    rendition."""
+    rendition. One that can't be read or remuxed is added to `missing`,
+    as one whose file is not there is; one of another codec is left out by
+    rule, and is not."""
+    def lost() -> None:
+        if missing is not None:
+            missing.append(rung.listed or rung.id)
+
     try:
         probe = _ffprobe(rung.path)
     except (subprocess.CalledProcessError, ValueError) as e:
         log.warning("packager.rung.probe_failed", rung=rung.id, error=str(e)[:300])
+        lost()
         return None
     codec = probe.video.get("codec_name")
     if codec not in codecs:
+        if not codec:                     # not known to be another codec
+            lost()
         log.warning("packager.rung.unsupported_codec", rung=rung.id, codec=codec)
         return None
     target = tmpdir / f"{rung.id}.mp4"
@@ -2409,6 +2428,7 @@ def _remux_video(
         _run_copy(f"remux {rung.id}", args, rung_input, rung.path, target, probe)
     except PackageError as e:
         log.warning("packager.rung.remux_failed", rung=rung.id, error=str(e)[:300])
+        lost()
         return None
     return _StagedVideo(rung, target, probe)
 

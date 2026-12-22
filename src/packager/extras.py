@@ -241,6 +241,7 @@ def _package_one_extra(
 
     t0 = time.monotonic()
     stereo = StereoLoudness()
+    missing: list[str] = []
     try:
         manifest = package_item(
             extra.id, extra.path, item_type=EXTRA_TYPE,
@@ -253,6 +254,7 @@ def _package_one_extra(
             trickplay=False,
             manifest_extra={"parentId": parent_id, "extraKind": kind},
             stereo=stereo,
+            missing=missing,
         )
     except Exception as e:
         # package_item wrote `.failed` into the extra's folder and logged
@@ -265,10 +267,10 @@ def _package_one_extra(
 
     source = _source_block(inputs, extra.path)
     payload = {**manifest, "source": source} if source else manifest
-    details = _details(manifest, seconds, stereo)
+    details = _details(manifest, seconds, stereo, missing)
 
     def finish(handed: Handover) -> None:
-        library.drop_handoff(inbox, handoff)
+        library.drop_handoff(inbox, handoff, missing)
         log.info(
             "packager.extra.done",
             extra_id=extra.id,
@@ -354,7 +356,8 @@ def _process_extra_library(
     seconds = round(time.monotonic() - t0, 2)
 
     payload = library.extra_payload(extra.id, lib, placed, _source_block(inputs, extra.path))
-    details = _details(placed.package, seconds, placed.stereo)
+    details = _details(placed.package, seconds, placed.stereo,
+                       library.missing_of(Path(lib.staging_dir)))
     # An extra in place already may be of an earlier encode: the handoff goes
     # only where the run that built it says it was made from this one.
     packaged = library.packaged_handoff(lib.staging_dir, handoff)

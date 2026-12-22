@@ -162,6 +162,36 @@ item was encoded again in the meantime, its inbox holds another one, or
 none yet: that stays, and so does the step, for the new run
 (`packager.item.overtaken`).
 
+### When a handoff is deleted
+
+The packager deletes a handoff in one function (`library.drop_handoff`), which
+four ways reach:
+
+| Way | Layout |
+| --- | --- |
+| the end of a run, once the catalog has the package and the step (title, extra) | package store |
+| the same | library v2 |
+| the end of a run a restart cut short after the catalog had recorded its version, before the step | library v2 |
+| a redelivered event of a `done` step, for what a run that died did not delete | library v2 |
+
+Each asks the same first, and where the answer is no, or can't be told, the
+handoff stays (`packager.inbox.kept`):
+
+1. the run knows which handoff it read;
+2. the inbox still holds that one;
+3. the package holds every rendition the handoff lists.
+
+For the third, a rendition is lacking when its file is not there, or can't be
+read or remuxed. The title is packaged without it and plays, and the step's
+details name it (`missing=v1`). One of a codec the layout does not take is left
+out by rule and lacks nothing; a missing top rendition fails the step. On
+library v2 the run's sentinel keeps what its package lacks, so that a later run
+asks the same; a sentinel of an older packager does not say, and its handoff
+stays.
+
+A takein, and a run that reports a version of an earlier encode, delete no
+handoff. The transcoder empties an inbox before it writes to it.
+
 ## Inputs
 
 The transcoder's handoff in `{PACKAGES_ROOT}/_inbox/{itemId}/` (schema:
@@ -182,7 +212,8 @@ the transcoder README, "Rendition contract"):
   step fails.
 
 The handoff is deleted once the catalog has recorded the package and the
-step.
+step, where the package lacks none of its renditions
+([When a handoff is deleted](#when-a-handoff-is-deleted)).
 
 **Made from the title's file.** `renditions.json` names the file the
 transcoder read by its size and quick hash (`source.sizeBytes`,

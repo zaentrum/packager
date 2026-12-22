@@ -79,6 +79,9 @@ class VideoInput:
     #   "offset"    — -copyts + -output_ts_offset: the ORIGINAL source,
     #                 moved onto the shared timeline
     timeline: str = "normalize"
+    # What the handoff's list calls the rung (its id), whatever number the
+    # package gives it; "" without a list.
+    listed: str = ""
 
 
 @dataclass(frozen=True)
@@ -91,6 +94,9 @@ class PackageInputs:
     # How the file of a handoff that was passed over differs (OtherFileError);
     # "" when none was.
     passed_over: str = ""
+    # The lower rungs the handoff lists whose file is not there, by the
+    # list's names: what a package made from these inputs lacks.
+    missing: tuple[str, ...] = ()
 
     @property
     def primary(self) -> VideoInput:
@@ -148,7 +154,9 @@ def _from_contract(path: Path, inbox: Path, original: Path, remedy: str) -> Pack
 
     offset = float(contract.get("timestampOffset") or 0.0)
     inputs: list[VideoInput] = []
+    missing: list[str] = []
     for i, rung in enumerate(rungs):
+        listed = str(rung.get("id") or f"v{i}")
         name = rung.get("file")
         if name:
             file = inbox / Path(str(name)).name  # never escape the inbox
@@ -158,8 +166,10 @@ def _from_contract(path: Path, inbox: Path, original: Path, remedy: str) -> Pack
         if not file.exists():
             if i == 0:
                 raise ContractError(f"top rendition missing: {file}")
-            # A lower rung is a nice-to-have; package what is there.
+            # The title plays without a lower rung, so it is packaged; the
+            # handoff stays (library.drop_handoff).
             log.warning("packager.contract.rung_missing", rung=rung.get("id"), path=str(file))
+            missing.append(listed)
             continue
         inputs.append(VideoInput(
             id=f"v{len(inputs)}",
@@ -167,10 +177,12 @@ def _from_contract(path: Path, inbox: Path, original: Path, remedy: str) -> Pack
             label=str(rung.get("label") or ("source" if i == 0 else f"v{i}")),
             encoder=_encoder_of(rung),
             timeline=timeline,
+            listed=listed,
         ))
     seg = contract.get("segmentSeconds")
     return PackageInputs(
         video=inputs,
+        missing=tuple(missing),
         kind="contract",
         segment_seconds=int(seg) if seg else None,
         timestamp_offset=offset,
