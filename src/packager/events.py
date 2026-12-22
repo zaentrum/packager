@@ -42,7 +42,7 @@ import re
 from typing import Any
 
 import structlog
-from confluent_kafka import Consumer
+from confluent_kafka import Consumer, KafkaException, TopicPartition
 
 log = structlog.get_logger(__name__)
 
@@ -101,6 +101,19 @@ def build_consumer(
             "max.poll.interval.ms": MAX_POLL_INTERVAL_MS,
         }
     )
+
+
+def rewind(consumer: Consumer, message: Any) -> None:
+    """Have the next poll hand `message` out again. Leaving it uncommitted
+    is not enough: the consumer's position is past it, and the next
+    message's commit would take it along."""
+    try:
+        consumer.seek(TopicPartition(message.topic(), message.partition(), message.offset()))
+    except KafkaException as e:
+        # The partition is no longer this consumer's: whoever has it now
+        # starts at the committed offset, before this message.
+        log.warning("packager.consume.rewind_failed", partition=message.partition(),
+                    offset=message.offset(), reason=e.args[0].name())
 
 
 def parse_envelope(raw_value: bytes | str | None) -> dict[str, Any]:

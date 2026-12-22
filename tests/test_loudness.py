@@ -23,7 +23,7 @@ from structlog.testing import capture_logs
 
 from packager import packager as pk
 from packager import worker
-from packager.katalog import ClaimedItem
+from packager.katalog import ClaimedItem, Handover
 
 FORMAT = "aformat=sample_rates=48000:channel_layouts=stereo"
 LIMITER = "alimiter=limit=-3dB:attack=10:release=100:level=disabled:latency=enabled"
@@ -695,12 +695,16 @@ def test_the_item_steps_details_say_it(monkeypatch, tmp_path: Path, setting: str
         def settings(self) -> dict:
             return {"packager.stereo_loudness": setting}
 
-        def upsert_step(self, _id, status, **kw) -> None:
+        def get_steps(self, _id) -> dict:
+            return {"transcode": "not_applicable"}
+
+        def upsert_step(self, _id, status, **kw) -> bool:
             if status == "done":
                 done.append(kw["details"])
+            return True
 
-        def packaging_complete(self, *_args) -> None:
-            pass
+        def packaging_complete(self, *_args) -> Handover:
+            return Handover(True, 200, {}, None)
 
     item = ClaimedItem(id="c0ffee00-0000-4000-8000-0000000000ab", type="movie", title="Clip",
                        year=None, duration_ms=None, path=str(source))
@@ -772,11 +776,14 @@ def test_the_setting_reaches_the_run(monkeypatch, tmp_path: Path) -> None:
         def settings(self) -> dict:
             return {"packager.stereo_loudness": "-18", "packager.language_whitelist": "en"}
 
-        def upsert_step(self, *_args, **_kw) -> None:
-            pass
+        def get_steps(self, _id) -> dict:
+            return {"transcode": "not_applicable"}
 
-        def packaging_complete(self, *_args) -> None:
-            pass
+        def upsert_step(self, *_args, **_kw) -> bool:
+            return True
+
+        def packaging_complete(self, *_args) -> Handover:
+            return Handover(True, 200, {}, None)
 
     item = ClaimedItem(id="c0ffee00-0000-4000-8000-0000000000aa", type="movie", title="Clip",
                        year=None, duration_ms=None, path=str(source))

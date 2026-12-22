@@ -39,6 +39,9 @@ class Message:
     def error(self) -> None:
         return None
 
+    def partition(self) -> int:
+        return 0
+
     def offset(self) -> int:
         return self._offset
 

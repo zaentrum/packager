@@ -19,6 +19,14 @@ Lifecycle contract (mirrors the analyzer + transcoder consumers):
     the message; that reprocess is safe because the katalog
     (item_id, step) unique index + the step-status guard make packaging
     idempotent.
+  * The end of a run is in this order, each only once the one before it
+    is there: the package in its place → the catalog has recorded it →
+    the step → the handoff deleted → the message committed (Result).
+  * A catalog that cannot answer a read (katalog.Unavailable), or has not
+    taken what became of an item (katalog.Unrecorded), leaves the message
+    uncommitted: it is taken up again until the catalog answers, and only
+    what is still owed is sent (Messages). A failure is recorded on the
+    step of the job, never on another.
   * A malformed / unknown-item message is committed and skipped so a
     poison message can't wedge the partition.
 
@@ -32,7 +40,9 @@ leaves a handoff under `{PACKAGES_ROOT}/_inbox/{itemId}/` —
 the original for a stream-copied rung), or just `prepared.mkv` from an
 older transcoder. `packager.renditions.resolve_inputs` reads it. When no
 handoff exists (the transcoder marked the source not_applicable because
-it was already HEVC) we fall through to the original source path.
+it was already HEVC) we fall through to the original source path — never
+while the transcode step says done: its handoff is gone, and a package of
+the original would replace one of the renditions encoded for it.
 
 Library v2: a worker record with a `library` block is packaged into the
 title's record in the library tree instead (library.package_version):
@@ -55,18 +65,34 @@ from __future__ import annotations
 
 import math
 import os
-import shutil
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import structlog
 
 from . import library
-from .events import build_consumer, is_retry, is_takein, parse_envelope, parse_item_id
-from .katalog import TAKEIN, ClaimedItem, KatalogClient
+from .events import (
+    build_consumer,
+    is_retry,
+    is_takein,
+    parse_envelope,
+    parse_item_id,
+    rewind,
+)
+from .katalog import (
+    TAKEIN,
+    ClaimedItem,
+    Handover,
+    KatalogClient,
+    Refused,
+    Unavailable,
+    Unrecorded,
+)
 from .packager import PACKAGES_ROOT, PackageOptions, StereoLoudness, package_item, probe_source
 from .renditions import (
     MADE_FROM_KEYS,
@@ -96,24 +122,141 @@ FINISHED_STATUSES = frozenset({"done", "not_applicable", "skipped"})
 # enough that the stop event is honoured promptly on SIGTERM.
 _POLL_TIMEOUT_SECONDS = 1.0
 
+# How long a message waits before it is taken up again: the catalog cannot
+# say anything about its work (katalog.Unavailable), or has not taken what
+# became of it (katalog.Unrecorded). A stop ends the wait.
+CATALOG_PAUSE_SECONDS = 30.0
+
+# How long one message is waited on, in all, for the answers that may be its
+# one title's fault (`limited`: a plain 500, to a read or to a result, or an
+# answer that cannot be read). After that the title fails, and the next
+# message goes on once the catalog has recorded that. An outage is waited out.
+CATALOG_ERROR_SECONDS = 300.0
+
 
 _INBOX_ROOT = PACKAGES_ROOT / "_inbox"
 
 
-def _cleanup_inbox(item_id: str) -> None:
-    """Drop the transcoder handoff dir after successful packaging.
+class Result:
+    """What is left to do once a package is in its place, in this order,
+    each only once the one before it is recorded: `hand_over` (the catalog
+    records the package), `done` (the step), `finish` (what the run no
+    longer needs is deleted). Called again after a wait, by the loop, it goes
+    on where it stopped. The other ends delete nothing:
+      * `refused`: the catalog refuses the package for good;
+      * `overtaken`: the title was encoded again since the run began. The
+        step is the new run's by now, and so is the inbox;
+      * the catalog refuses the step, or has nothing to record it on (`done`
+        answers False)."""
 
-    Best-effort — the transcoder will overwrite on the next run anyway,
-    but freeing the disk space immediately keeps the _inbox bounded by
-    the number of in-flight items, not the lifetime of the cluster.
-    """
-    inbox_dir = _INBOX_ROOT / item_id
-    if not inbox_dir.exists():
-        return
-    try:
-        shutil.rmtree(inbox_dir)
-    except OSError as e:
-        log.warning("packager.inbox.cleanup_failed", item_id=item_id, error=str(e))
+    def __init__(
+        self, *, hand_over: Callable[[], Handover], refused: Callable[[Handover], object],
+        done: Callable[[], bool], finish: Callable[[Handover], object],
+        overtaken: Callable[[], bool] = lambda: False,
+    ) -> None:
+        self._hand_over = hand_over
+        self._refused = refused
+        self._done = done
+        self._finish = finish
+        self._overtaken = overtaken
+        self._handed: Handover | None = None
+
+    def __call__(self) -> None:
+        try:
+            if self._handed is None:
+                self._handed = self._hand_over()
+            if self._overtaken():
+                return
+            if not self._handed.taken:
+                self._refused(self._handed)
+                return
+            if not self._done():
+                return
+        except Unrecorded as e:
+            if e.failure:
+                raise
+            raise Unrecorded(e.reason, self, failure=False, limited=e.limited) from e
+        self._finish(self._handed)
+
+
+class Messages:
+    """What a consumer loop does with each message, and what it keeps of
+    those it takes up again. `event` begins the names it logs by."""
+
+    def __init__(self, consumer: Any, stop: threading.Event, event: str) -> None:
+        self._consumer = consumer
+        self._stop = stop
+        self._event = event
+        # What a message is still owed once its work is over: what became of
+        # the title, while the catalog has not taken it. By partition, offset
+        # and value, what sends it again. The value, because a broker that
+        # lost its log gives the offset to another one.
+        self._owed: dict[tuple[int, int, bytes], Callable[[], object]] = {}
+        # And how long a message has been waited on for a catalog's 500.
+        self._errored: dict[tuple[int, int, bytes], float] = {}
+
+    def handle(self, msg: Any, work: Callable[[], object], failed: Callable[[str], object],
+               **ids: str) -> None:
+        """Do the message's `work`, or send what it is still owed, and commit
+        it once the catalog has what became of it. Until then it stays
+        uncommitted and the next poll hands it out again, after a pause: the
+        consumer keeps polling, and stays in its group. `failed` records on
+        the job's own step that it could not be done, and why."""
+        place = (msg.partition(), msg.offset(), msg.value())
+        try:
+            try:
+                self._owed.get(place, work)()
+            except (Unavailable, Unrecorded) as e:
+                if not self._waited_out(place, e):
+                    raise
+                # A read or a result failed for good. Nothing is deleted for
+                # it; only the failure is still owed.
+                log.error(f"{self._event}.catalog.given_up", **ids, reason=e.reason)
+                self._fail(place, failed, f"catalog: {e.reason}")
+            except Refused as e:
+                log.error(f"{self._event}.catalog.refused", **ids, reason=e.reason)
+                self._fail(place, failed, f"catalog: {e.reason}")
+            except Exception as e:
+                # The packaging body reports its own errors on the step;
+                # anything that escapes is a bug. Fail it + commit, to avoid
+                # a poison loop (reprocessing wouldn't help).
+                log.exception(f"{self._event}.process_unexpected", **ids, error=str(e)[:300])
+                self._fail(place, failed, f"worker bug: {e}")
+        except Unavailable as e:
+            log.error(f"{self._event}.catalog.unavailable", **ids, reason=e.reason)
+            self._again(msg)
+            return
+        except Unrecorded as e:
+            log.error(f"{self._event}.catalog.unrecorded", **ids, reason=e.reason)
+            self._owed[place] = e.again
+            self._again(msg)
+            return
+        self._owed.pop(place, None)
+        self._errored.pop(place, None)
+        self._consumer.commit(message=msg)
+
+    def _fail(self, place: tuple[int, int, bytes], failed: Callable[[str], object],
+              reason: str) -> None:
+        # Owed from here on, whatever comes of sending it.
+        self._owed[place] = lambda: failed(reason[:500])
+        self._owed[place]()
+
+    def _again(self, msg: Any) -> None:
+        rewind(self._consumer, msg)
+        self._stop.wait(CATALOG_PAUSE_SECONDS)
+
+    def _waited_out(self, place: tuple[int, int, bytes],
+                    error: Unavailable | Unrecorded) -> bool:
+        """Whether the message at `place` has been waited on for long enough
+        to fail its title. Where it has not, the wait that follows is
+        counted (seconds by message)."""
+        if not error.limited:
+            return False
+        waited = self._errored.get(place, 0.0)
+        if waited >= CATALOG_ERROR_SECONDS:
+            return True
+        self._errored[place] = waited + CATALOG_PAUSE_SECONDS
+        return False
 
 
 # What the catalog keeps of a title's source, in the names of the
@@ -227,11 +370,21 @@ def _process_one(
     if item.library is not None:
         _process_library(item, client, options)
         return
+    inbox = _INBOX_ROOT / item.id
+    handoff = library.handoff_id(inbox)
     try:
-        inputs = resolve_inputs(_INBOX_ROOT / item.id, item.path)
+        inputs = resolve_inputs(inbox, item.path)
     except ContractError as e:
         log.warning("packager.item.bad_handoff", item_id=item.id, error=str(e))
         client.upsert_step(item.id, "failed", error=f"transcoder handoff: {e}"[:500])
+        return
+    if inputs.kind == "original" and client.get_steps(item.id).get(TRANSCODE_STEP) == "done":
+        # Its handoff is gone: the original would be packaged over the
+        # renditions that were encoded for it.
+        log.warning("packager.item.handoff_missing", item_id=item.id)
+        client.upsert_step(item.id, "failed", error=(
+            f"the transcode step is done, but its handoff is not in {inbox}: "
+            f"transcode the item again")[:500])
         return
     effective_path = str(inputs.primary.path)
     log.info(
@@ -324,28 +477,57 @@ def _process_one(
     # Mirror the manifest into the catalog DB so the Object Page Files
     # facet picks up codec/resolution/bitrate + the packaged-asset row
     # + per-track SubtitleAssets without a separate scan pass, and the
-    # source asset its exact probe (the source block). Step
-    # bookkeeping happens after — if the manifest ingest fails, the
-    # packaging itself is still "done" (data is on disk; the operator
-    # can re-trigger a Validate to repair).
+    # source asset its exact probe (the source block). The step is done, and
+    # the handoff goes, only once the catalog has it.
     source = _source_block(inputs, item.path)
-    client.packaging_complete(item.id, {**manifest, "source": source} if source else manifest)
+    payload = {**manifest, "source": source} if source else manifest
 
-    client.upsert_step(item.id, "done", details=details)
-    # Drop the transcoder handoff (if any) only after the row is
-    # marked done — keeps the files around for forensics if any of the
-    # bookkeeping calls above raised.
-    if inputs.kind != "original" or (_INBOX_ROOT / item.id).exists():
-        _cleanup_inbox(item.id)
-    log.info(
-        "packager.item.done",
-        item_id=item.id,
-        title=item.title,
-        seconds=seconds,
-        video_codec=video_codec,
-        audio_tracks=len(audio_renditions),
-        subtitles=len(subtitles),
-    )
+    def finish(_handed: Handover) -> None:
+        library.drop_handoff(inbox, handoff)
+        log.info(
+            "packager.item.done",
+            item_id=item.id,
+            title=item.title,
+            seconds=seconds,
+            video_codec=video_codec,
+            audio_tracks=len(audio_renditions),
+            subtitles=len(subtitles),
+        )
+
+    _item_result(item.id, client, lambda: client.packaging_complete(item.id, payload),
+                 details, finish, handoffs={inbox: handoff})()
+
+
+def _item_result(
+    item_id: str, client: KatalogClient, hand_over: Callable[[], Handover], details: str,
+    finish: Callable[[Handover], object], *, step: str = PACKAGE_STEP,
+    handoffs: dict[Path, str | None] | None = None, leave_step: bool = False,
+) -> Result:
+    """The Result of an item's run: its package step, or its takein step.
+    `handoffs`: what the item's inboxes held as the run began. With
+    leave_step, `finish` follows the package's record alone."""
+    def refused(handed: Handover) -> None:
+        if handed.status == 404:
+            # The title is gone: there is nothing to record a failure on.
+            log.warning("packager.item.gone", item_id=item_id, step=step)
+            return
+        client.upsert_step(item_id, "failed", error=f"packaging-complete: {handed.error}"[:500],
+                           step=step)
+
+    def done() -> bool:
+        if leave_step or client.upsert_step(item_id, "done", details=details, step=step):
+            return True
+        log.error("packager.item.step_refused", item_id=item_id, step=step)
+        return False
+
+    def overtaken() -> bool:
+        if not library.encoded_again(handoffs or {}):
+            return False
+        log.warning("packager.item.overtaken", item_id=item_id)
+        return True
+
+    return Result(hand_over=hand_over, refused=refused, done=done, finish=finish,
+                  overtaken=overtaken)
 
 
 def _process_library(
@@ -380,11 +562,16 @@ def _process_library(
         return
     original = library.original_at(item)
     legacy_inbox = _INBOX_ROOT / item.id
+    handoffs = {p: library.handoff_id(p) for p in (Path(lib.inbox_dir), legacy_inbox)}
     try:
         inputs, inbox = library.handoff(lib.inbox_dir, legacy_inbox, original)
     except ContractError as e:
         log.warning("packager.item.bad_handoff", item_id=item.id, error=str(e))
         client.upsert_step(item.id, "failed", error=f"transcoder handoff: {e}"[:500])
+        return
+    handoff = handoffs[inbox] if inbox is not None else None
+    if (recorded := library.recorded_run(lib, handoff)) is not None:
+        _finish_recorded(item, client, recorded, inbox, handoffs)
         return
     if inbox is None and client.get_steps(item.id).get(TRANSCODE_STEP) == "done":
         # Its handoff is gone: packaging the original instead would make a
@@ -414,7 +601,8 @@ def _process_library(
     try:
         placed = library.package_version(
             item, inputs, options=_with_settings(options, settings),
-            language_whitelist=language_whitelist, keep_original_if_single=keep_original)
+            language_whitelist=language_whitelist, keep_original_if_single=keep_original,
+            handoff=handoff)
     except Exception as e:
         log.exception("packager.item.failed", item_id=item.id, error=str(e)[:300])
         client.upsert_step(item.id, "failed", error=str(e)[:500])
@@ -423,19 +611,72 @@ def _process_library(
 
     payload = library.version_payload(
         lib, placed, _source_block(inputs, str(placed.original or original)))
-    handed = client.packaging_complete_v2(item.id, payload)
-    if not handed.taken:
-        # In the record, unknown to the catalog: nothing plays it. The
-        # version folder stays as it is; a retry reports it again.
-        client.upsert_step(item.id, "failed", error=f"packaging-complete: {handed.error}"[:500])
-        return
     details = _details(placed.package, seconds, placed.stereo)
-    client.upsert_step(item.id, "done", details=details)
-    library.finish(lib.build.staging_dir, inbox, Path(lib.inbox_dir))
-    log.info("packager.item.done", item_id=item.id, title=item.title, seconds=seconds,
-             version_id=lib.build.version_id, package_id=placed.package.get("packageId"),
-             reported_again=placed.reported_again or None, details=details,
-             superseded=handed.answer.get("superseded"))
+    older = library.of_older_handoff(lib, inbox, handoff)
+
+    def finish(handed: Handover) -> None:
+        library.finish(lib.build.staging_dir, inbox, handoff)
+        log.info("packager.item.done", item_id=item.id, title=item.title, seconds=seconds,
+                 version_id=lib.build.version_id, package_id=placed.package.get("packageId"),
+                 reported_again=placed.reported_again or None, details=details,
+                 superseded=handed.answer.get("superseded"))
+
+    def package_the_newer(_handed: Handover) -> None:
+        # The version in place was an earlier encode's: the catalog has it
+        # now, and the record names the next version to build, from the
+        # handoff that waits. The step and the handoff are that run's.
+        library.finish(lib.build.staging_dir)
+        newer = client.get_item(item.id)
+        if newer is None:
+            log.warning("packager.item.unknown", item_id=item.id)
+        elif newer.library is not None and newer.library.build.version_id == lib.build.version_id:
+            client.upsert_step(item.id, "failed", error=(
+                f"version {lib.build.version_id} is of an earlier encode, and the record "
+                f"still names it as the one to build"))
+        else:
+            _process_one(newer, client, options)
+
+    if older:
+        log.warning("packager.item.older_version", item_id=item.id,
+                    version_id=lib.build.version_id)
+    # Until the catalog takes it, the version is in the record and nothing
+    # plays it. One it refuses stays as it is; a retry reports it again.
+    _item_result(item.id, client, lambda: client.packaging_complete_v2(item.id, payload), details,
+                 package_the_newer if older else finish, handoffs=handoffs, leave_step=older)()
+
+
+def _finish_recorded(
+    item: ClaimedItem, client: KatalogClient, staging: Path, inbox: Path | None,
+    handoffs: dict[Path, str | None],
+) -> None:
+    """The end of a run that died once the catalog had recorded its version:
+    the step, then its staging folder and its handoff. Nothing is built, and
+    the version is not handed over again."""
+    assert item.library is not None and item.library.current is not None
+    version_id = item.library.current["versionId"]
+    log.info("packager.item.recorded_already", item_id=item.id, version_id=version_id)
+
+    def finish(_handed: Handover) -> None:
+        library.finish(str(staging), inbox, handoffs[inbox] if inbox is not None else None)
+        log.info("packager.item.done", item_id=item.id, title=item.title, version_id=version_id,
+                 reported_again=True)
+
+    _item_result(item.id, client, lambda: Handover(True, 200, {}, None),
+                 f"version={version_id} recorded before a restart", finish, handoffs=handoffs)()
+
+
+def _finish_deleting(item: ClaimedItem) -> None:
+    """What a run that died after its step was recorded did not delete: its
+    staging folder, and the handoff it packaged. Only on the v2 layout,
+    where the staging folder says whose they are, for the version the
+    catalog has recorded, its step done. Left there, the folder would pass
+    a later run without a handoff for this one (library.recorded_run)."""
+    if item.library is None:
+        return
+    for inbox in (Path(item.library.inbox_dir), _INBOX_ROOT / item.id):
+        handoff = library.handoff_id(inbox)
+        if (staging := library.recorded_run(item.library, handoff)) is not None:
+            library.finish(str(staging), inbox, handoff)
 
 
 def _process_takein(item: ClaimedItem, client: KatalogClient) -> None:
@@ -450,6 +691,15 @@ def _process_takein(item: ClaimedItem, client: KatalogClient) -> None:
         client.upsert_step(item.id, "failed", error=item.library_error[:500], step=TAKEIN_STEP)
         return
     lib = item.library
+    if lib is not None and library.recorded_takein(lib):
+        # A run that died once the catalog had recorded the version: the step
+        # is all that is left.
+        log.info("packager.takein.recorded_already", item_id=item.id,
+                 version_id=lib.build.version_id)
+        _item_result(item.id, client, lambda: Handover(True, 200, {}, None),
+                     f"version={lib.build.version_id} recorded before a restart",
+                     lambda _handed: library.finish(lib.build.staging_dir), step=TAKEIN_STEP)()
+        return
     if lib is None or lib.build.mode != TAKEIN:
         log.warning("packager.takein.not_a_takein", item_id=item.id,
                     mode=lib.build.mode if lib is not None else None)
@@ -479,18 +729,34 @@ def _process_takein(item: ClaimedItem, client: KatalogClient) -> None:
     seconds = round(time.monotonic() - t0, 2)
     payload = library.version_payload(lib, placed,
                                       _source_block(None, str(placed.original or original)))
-    handed = client.packaging_complete_v2(item.id, payload)
-    if not handed.taken:
-        client.upsert_step(item.id, "failed", error=f"packaging-complete: {handed.error}"[:500],
-                           step=TAKEIN_STEP)
-        return
     name = placed.original.name if placed.original is not None else None
-    client.upsert_step(item.id, "done", details=f"original={name} dur_s={seconds}",
-                       step=TAKEIN_STEP)
-    library.finish(lib.build.staging_dir)
-    log.info("packager.takein.done", item_id=item.id, title=item.title, seconds=seconds,
-             version_id=lib.build.version_id, original=str(placed.original),
-             reported_again=placed.reported_again or None)
+
+    def finish(_handed: Handover) -> None:
+        library.finish(lib.build.staging_dir)
+        log.info("packager.takein.done", item_id=item.id, title=item.title, seconds=seconds,
+                 version_id=lib.build.version_id, original=str(placed.original),
+                 reported_again=placed.reported_again or None)
+
+    _item_result(item.id, client, lambda: client.packaging_complete_v2(item.id, payload),
+                 f"original={name} dur_s={seconds}", finish, step=TAKEIN_STEP)()
+
+
+def _fail_item(item_id: str, client: KatalogClient, step: str, reason: str) -> None:
+    """Record that an item's job could not be done, on its own step. Not on
+    one that is finished already, where the catalog can say: a failure over
+    it would send the item again, its handoff gone."""
+    status = None
+    try:
+        status = client.get_steps(item_id).get(step)
+    except Refused:
+        pass
+    except Unavailable as e:
+        if not e.limited:
+            raise
+    if status in FINISHED_STATUSES:
+        log.info("packager.item.already_done", item_id=item_id, status=status, step=step)
+        return
+    client.upsert_step(item_id, "failed", error=reason, step=step)
 
 
 def _handle_message(
@@ -505,8 +771,8 @@ def _handle_message(
     takein job. Any error that the packaging body owns is already
     attributed to the `package` step by `_process_one` (to the `takein`
     step by `_process_takein`); this wrapper only owns the resolve +
-    idempotency guard, and it never lets an exception escape (the caller
-    commits the offset regardless to avoid a poison loop)."""
+    idempotency guard. The caller commits, except on Unavailable and
+    Unrecorded (Messages)."""
     # 1. Resolve the full item detail from the itemId on the event.
     item = client.get_item(item_id)
     if item is None:
@@ -529,6 +795,8 @@ def _handle_message(
             log.info("packager.retry.already_finished", item_id=item_id, status=status, step=step)
         else:
             log.info("packager.item.already_done", item_id=item_id, status=status, step=step)
+        if status == "done" and not takein:
+            _finish_deleting(item)
         return
     if takein:
         # A takein has no transcode, so its job is no handover of one: the
@@ -566,7 +834,8 @@ def run_worker(
 ) -> None:
     """Blocking Kafka consumer loop. Exits when `stop` is set (SIGTERM
     handler in main). Offsets are committed manually only after an item
-    is fully processed (or definitively skipped/failed)."""
+    is fully processed (or definitively skipped/failed), and the catalog
+    has what became of it (Messages)."""
     consumer = build_consumer(
         brokers=brokers,
         group_id=group_id,
@@ -580,6 +849,7 @@ def run_worker(
         topic=consume_topic,
         security_protocol=security_protocol,
     )
+    messages = Messages(consumer, stop, "packager")
     try:
         while not stop.is_set():
             try:
@@ -606,29 +876,17 @@ def run_worker(
                 continue
 
             envelope = parse_envelope(msg.value())
-            try:
-                _handle_message(item_id, client, options,
-                                retry=is_retry(envelope), takein=is_takein(envelope))
-            except Exception as e:
-                # _process_one already attributed any packaging error to
-                # the package step; anything that escapes is a bug in the
-                # resolve/guard path. Mark failed + commit to avoid a
-                # poison loop (reprocessing wouldn't help).
-                log.exception(
-                    "packager.process_unexpected",
-                    item_id=item_id,
-                    error=str(e)[:300],
-                )
-                try:
-                    client.fail(item_id, f"worker bug: {e}"[:500])
-                except Exception:
-                    log.exception("packager.fail_report_failed", item_id=item_id)
-
-            # Commit only AFTER the item is fully processed (or
-            # definitively failed). A crash before this line reprocesses
-            # the message on the next poll — safe by the katalog
-            # (item_id, step) unique index + the done-step guard above.
-            consumer.commit(message=msg)
+            takein = is_takein(envelope)
+            # Commits only AFTER the item is fully processed (or definitively
+            # failed). A crash before that reprocesses the message on the
+            # next poll — safe by the katalog (item_id, step) unique index +
+            # the done-step guard above.
+            messages.handle(
+                msg,
+                partial(_handle_message, item_id, client, options, retry=is_retry(envelope),
+                        takein=takein),
+                partial(_fail_item, item_id, client, TAKEIN_STEP if takein else PACKAGE_STEP),
+                item_id=item_id)
     finally:
         consumer.close()
         log.info("packager.consumer.stopped")

@@ -11,14 +11,12 @@ polls a claim endpoint; the itemId arrives on the
     already finished).
   * `PUT  /api/analyze/items/{id}/steps/package` — flip the step to
     in_progress / done / failed as the worker progresses
-    (`steps/takein` for a takein job of the library v2 layout).
+    (`steps/takein` for a takein job of the library v2 layout). A
+    failure of any kind is recorded there, on the step it belongs to.
   * `POST /api/items/{id}/packaging-complete` — mirror the on-disk
     manifest into the catalog DB after a successful package, with a
     `source` block (codec, width, height, durationMs, bitRate) the
     catalog keeps as the title's source asset.
-  * `POST /api/analyze/items/{id}/fail` — last-resort hard fail when
-    the worker can't even attribute the error to the package step
-    (e.g. the source file vanished from NFS).
 
 The extras mode (extras.py) makes the same kinds of call for an extra
 of a title — a trailer, a featurette — which the catalog keeps and the
@@ -39,6 +37,10 @@ When the catalog runs the library v2 layout, both worker records carry a
 two packaging-complete calls take the v2 payload instead, which the
 catalog must take (a 2xx) before the step is done (library.py).
 
+A read the catalog cannot answer raises Unavailable, and a result it has
+not taken Unrecorded: the consumer loops (worker.Messages) leave the
+message uncommitted and ask, or send, again.
+
 Token refresh on 401 is handled here so the worker loop stays
 straightforward. Pattern is mirrored from katalog-analyzer; the two
 clients are intentionally parallel so anyone reading both sees the same
@@ -50,6 +52,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -63,6 +66,56 @@ log = structlog.get_logger(__name__)
 # Keycloak default for client_credentials is 300 s; refresh 30 s ahead
 # so we never send a token within seconds of expiry.
 TOKEN_REFRESH_LEAD_SECONDS = 30
+
+# Statuses that say nothing about the title asked for: the catalog takes no
+# call from this worker (401, 403), or none just now (408, 429).
+AWAY_STATUSES = frozenset({401, 403, 408, 429})
+
+
+class Unavailable(Exception):
+    """The catalog cannot answer a read: it is not reached, does not answer
+    in time, answers 5xx or one of AWAY_STATUSES, or what nothing can be
+    read from; no token can be had, whatever its endpoint says. Nothing is
+    known about the work then, so its message must not be committed. A
+    catalog's other 4xx is not this (Refused).
+
+    `limited`: the catalog answered, and it may be this one title it cannot
+    answer for (a plain 500, an answer that cannot be read), so the loops
+    do not wait for it for ever."""
+
+    def __init__(self, reason: str, *, limited: bool = False) -> None:
+        super().__init__(reason)
+        # The error's class name or the status: never an address.
+        self.reason = reason
+        self.limited = limited
+
+
+class Refused(Exception):
+    """The catalog answers a read with a 4xx that asking again won't change:
+    the title fails with it."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class Unrecorded(Exception):
+    """The catalog has not taken what became of a title, so its message must
+    not be committed, and nothing that follows from it may happen. `again`
+    sends it again, with what is to follow, and redoes nothing else.
+
+    `failure`: the record says the title failed, and is never given up.
+    `limited`: a result met a plain 500, and is waited for as long as a read
+    that does."""
+
+    def __init__(self, reason: str, again: Callable[[], object], *, failure: bool,
+                 limited: bool = False) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.again = again
+        self.failure = failure
+        self.limited = limited
+
 
 # ---------------------------------------------------------- the library block
 #
@@ -166,11 +219,12 @@ class ExtraLibrary:
 
 @dataclass(frozen=True)
 class Handover:
-    """The catalog's answer to a v2 packaging-complete: `taken` only for a
-    2xx; `status` is None when it didn't answer at all, and `error` says
-    why it wasn't taken."""
+    """The catalog's answer to a packaging-complete: `taken` for a 2xx;
+    else it refused the package for good, `status` and `error` saying why.
+    No answer, and one that says nothing of the package, is no Handover:
+    Unrecorded."""
     taken: bool
-    status: int | None
+    status: int
     answer: dict[str, Any]
     error: str | None
 
@@ -434,6 +488,25 @@ class ClaimedItem:
         )
 
 
+def _refuses(code: int) -> bool:
+    """Whether an answer refuses for good what was sent: a 4xx, but for those
+    that say the catalog takes no call (AWAY_STATUSES)."""
+    return 400 <= code < 500 and code not in AWAY_STATUSES
+
+
+def _reason(e: Exception) -> str:
+    """Why a call got no answer: the token endpoint's status, else the
+    error's class name. Never an address."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"http {e.response.status_code}"
+    return type(e).__name__
+
+
+def _steps_of(body: Any) -> dict[str, str]:
+    """{step: status} of a step list's answer; raises when it holds none."""
+    return {str(k): str(v) for k, v in body["steps"].items()}
+
+
 def _objects(value: Any) -> list[dict[str, Any]]:
     """The JSON objects of an optional list field; [] when it is absent,
     null or not a list."""
@@ -543,6 +616,27 @@ class KatalogClient:
             return resp
         return resp  # type: ignore[return-value]
 
+    def _read(self, path: str, parse: Callable[[Any], Any]) -> Any:
+        """A GET the worker's next step depends on: parse(its JSON), None for
+        a 404. Raises Unavailable when no token can be had, no answer comes,
+        it is a 5xx or one of AWAY_STATUSES, or it cannot be read, and
+        Refused for any other status that is no 2xx."""
+        try:
+            resp = self._request("GET", path)
+        except Exception as e:
+            raise Unavailable(_reason(e)) from e
+        code = resp.status_code
+        if code == 404:
+            return None
+        if code >= 500 or code in AWAY_STATUSES:
+            raise Unavailable(f"http {code}", limited=code == 500)
+        if not 200 <= code < 300:
+            raise Refused(f"http {code}")
+        try:
+            return parse(resp.json())
+        except Exception as e:  # an answer nothing can be read from
+            raise Unavailable(type(e).__name__, limited=True) from e
+
     # ------------------------------------------------------------ settings
     def settings(self) -> dict[str, str]:
         """Fetch the global key/value settings as a flat {key: valueText}
@@ -570,12 +664,9 @@ class KatalogClient:
         writes into a self-describing manifest — and, optionally,
         trackLanguages and subtitleFiles. Returns None on 404 (the
         item was deleted between the transcoder producing the event and
-        us consuming it) so the caller can commit + skip the message."""
-        resp = self._request("GET", f"/api/analyze/items/{item_id}")
-        if resp.status_code == 404:
-            return None
-        resp.raise_for_status()
-        return ClaimedItem.from_json(resp.json())
+        us consuming it) so the caller can commit + skip the message.
+        Raises as _read."""
+        return self._read(f"/api/analyze/items/{item_id}", ClaimedItem.from_json)
 
     # ------------------------------------------------------------- steps
     def get_steps(self, item_id: str) -> dict[str, str]:
@@ -583,28 +674,15 @@ class KatalogClient:
         as a flat {step: status} map. Used by the consumer's idempotency
         guard: if `package` has already finished (done, not_applicable,
         skipped) we skip the (expensive) packaging work on a redelivered
-        or retried event. Empty dict on any error —
-        the caller then treats the step as not-done and re-packages,
-        which is safe (packaging is idempotent on disk)."""
-        try:
-            resp = self._request(
-                "GET",
-                f"/api/analyze/items/{item_id}/steps",
-            )
-            if resp.status_code >= 400:
-                log.warning(
-                    "steps.get_failed",
-                    item_id=item_id,
-                    status=resp.status_code,
-                    body=resp.text[:200],
-                )
-                return {}
-            body = resp.json()
-            steps = body.get("steps") or {}
-            return {str(k): str(v) for k, v in steps.items()}
-        except Exception as e:
-            log.warning("steps.get_exception", item_id=item_id, error=str(e)[:200])
-            return {}
+        or retried event. A list that cannot be had is unknown, never
+        empty: a finished package would be made again, from the original
+        once its handoff is gone, and a stale handover taken for the one
+        due. Raises as _read, and Refused for a 404 too."""
+        steps = self._read(f"/api/analyze/items/{item_id}/steps", _steps_of)
+        if steps is None:
+            raise Refused("http 404")
+        return steps
+
     def upsert_step(
         self,
         item_id: str,
@@ -613,96 +691,91 @@ class KatalogClient:
         error: str | None = None,
         details: str | None = None,
         step: str = "package",
-    ) -> None:
+    ) -> bool:
         """Move the package step — or `step`, the takein step of a takein
-        job — to `status`. Best-effort; failures
-        are logged and swallowed so a flaky bookkeeping call doesn't
-        crash an otherwise-successful packaging job. The endpoint is
-        idempotent via ON CONFLICT (item_id, step)."""
+        job — to `status`. The endpoint is idempotent via ON CONFLICT
+        (item_id, step). Whether the catalog recorded it. `in_progress` is
+        best-effort: logged and swallowed. Any other status records what
+        became of the title, and raises Unrecorded while the catalog has
+        not taken it; False when it refuses it for good."""
+        return self._put_step(f"/api/analyze/items/{item_id}/steps/{step}", status, error, details,
+                              "package.step", item_id=item_id, step=step)
+
+    def _put_step(self, path: str, status: str, error: str | None, details: str | None,
+                  event: str, **ids: str) -> bool:
         body: dict[str, Any] = {"status": status}
         if error is not None:
             body["error"] = error[:500]
         if details is not None:
             body["details"] = details
-        try:
-            resp = self._request(
-                "PUT",
-                f"/api/analyze/items/{item_id}/steps/{step}",
-                json=body,
-            )
-            if resp.status_code >= 400:
-                log.warning(
-                    "package.step.upsert_failed",
-                    item_id=item_id,
-                    step=step,
-                    status=status,
-                    http=resp.status_code,
-                    body=resp.text[:300],
-                )
-        except Exception as e:
-            log.warning(
-                "package.step.upsert_exception",
-                item_id=item_id,
-                step=step,
-                status=status,
-                error=str(e)[:200],
-            )
+        failure = status == "failed"
 
-    def packaging_complete(self, item_id: str, manifest: dict[str, Any]) -> None:
+        def again() -> bool:
+            return self._put_step(path, status, error, details, event, **ids)
+
+        try:
+            resp = self._request("PUT", path, json=body)
+        except Exception as e:
+            log.warning(f"{event}.upsert_exception", **ids, status=status, error=str(e)[:200])
+            if status == "in_progress":
+                return False
+            raise Unrecorded(_reason(e), again, failure=failure) from e
+        code = resp.status_code
+        if 200 <= code < 300:
+            return True
+        log.warning(f"{event}.upsert_failed", **ids, status=status, http=code,
+                    body=resp.text[:300])
+        if status == "in_progress" or _refuses(code):
+            return False
+        raise Unrecorded(f"http {code}", again, failure=failure,
+                         limited=code == 500 and not failure)
+
+    def packaging_complete(self, item_id: str, manifest: dict[str, Any]) -> Handover:
         """Tell katalog-app a package landed on disk so it can mirror
         the manifest into the catalog DB (PlaybackAssets codec/res/
-        bitrate, packaged PlaybackAsset row, SubtitleAssets rows).
-        Best-effort — the packaging itself already succeeded, this
-        callback just updates the UI-visible state.
+        bitrate, packaged PlaybackAsset row, SubtitleAssets rows). The
+        step is done only when this is taken; see _hand_over.
 
         Idempotent on the server side: the endpoint replaces the
         kind='packaged' row and the SubtitleAssets set, so retries
         from a re-deploy or pod restart converge to the same shape."""
-        try:
-            resp = self._request(
-                "POST",
-                f"/api/items/{item_id}/packaging-complete",
-                json=manifest,
-            )
-            if resp.status_code >= 400:
-                log.warning(
-                    "packaging_complete.upload_failed",
-                    item_id=item_id,
-                    status=resp.status_code,
-                    body=resp.text[:300],
-                )
-        except Exception as e:
-            log.warning(
-                "packaging_complete.exception",
-                item_id=item_id,
-                error=str(e)[:200],
-            )
+        return self._hand_over(f"/api/items/{item_id}/packaging-complete", manifest,
+                               item_id=item_id)
 
     def packaging_complete_v2(self, item_id: str, payload: dict[str, Any]) -> Handover:
         """Hand the catalog a version the packager put in the library tree
         (contract section 2.5): the step is done only when this is taken,
-        a 2xx. A 409 (a stale version: a re-encode started meanwhile), a
-        422 (a broken chain) or no answer at all is not."""
+        a 2xx. A 409 (a stale version: a re-encode started meanwhile) and a
+        422 (a broken chain) are refusals. A version taken already gets the
+        same answer again."""
         return self._hand_over(f"/api/items/{item_id}/packaging-complete", payload,
                                item_id=item_id)
 
     def _hand_over(self, path: str, payload: dict[str, Any], **ids: str) -> Handover:
+        """POST a package to the catalog: its Handover, taken or refused for
+        good (a 4xx outside AWAY_STATUSES). Raises Unrecorded when it says
+        neither."""
+        def again() -> Handover:
+            return self._hand_over(path, payload, **ids)
+
         try:
             resp = self._request("POST", path, json=payload)
         except Exception as e:
             log.warning("packaging_complete.exception", **ids, error=str(e)[:200])
-            return Handover(False, None, {}, f"no answer: {str(e)[:200]}")
+            raise Unrecorded(_reason(e), again, failure=False) from e
+        code = resp.status_code
         try:
             body = resp.json()
         except ValueError:
             body = None
         answer = body if isinstance(body, dict) else {}
-        if not 200 <= resp.status_code < 300:
-            log.warning("packaging_complete.refused", **ids, status=resp.status_code,
-                        body=resp.text[:300])
-            return Handover(False, resp.status_code, answer,
-                            f"the catalog answered {resp.status_code}: {resp.text.strip()[:300]}")
-        return Handover(True, resp.status_code, answer, None)
+        if 200 <= code < 300:
+            return Handover(True, code, answer, None)
+        log.warning("packaging_complete.refused", **ids, status=code, body=resp.text[:300])
+        if _refuses(code):
+            return Handover(False, code, answer,
+                            f"the catalog answered {code}: {resp.text.strip()[:300]}")
+        raise Unrecorded(f"http {code}", again, failure=False, limited=code == 500)
 
     # ------------------------------------------------------------- extras
     def get_extra(self, extra_id: str) -> ClaimedExtra | None:
@@ -710,13 +783,10 @@ class KatalogClient:
         `catalog.extra.transcoded` event: {id, type, parentId, parentType,
         parentTitle, kind, title, language, seasonNumber, path, state}.
         None when the catalog doesn't know the extra or has removed it
-        (404): the extras loop then logs, commits and skips. Any other
-        error raises, as get_item does."""
-        resp = self._request("GET", f"/api/analyze/extras/{extra_id}")
-        if resp.status_code == 404:
-            return None
-        resp.raise_for_status()
-        return ClaimedExtra.from_json(extra_id, resp.json())
+        (404): the extras loop then logs, commits and skips. Raises as
+        _read."""
+        return self._read(f"/api/analyze/extras/{extra_id}",
+                          lambda body: ClaimedExtra.from_json(extra_id, body))
 
     def upsert_extra_step(
         self,
@@ -725,67 +795,21 @@ class KatalogClient:
         *,
         error: str | None = None,
         details: str | None = None,
-    ) -> None:
+    ) -> bool:
         """Move an extra's package step to `status` (in_progress, done or
         failed), with the body an item's step takes; the catalog moves the
-        extra's state with it. Best-effort, as upsert_step."""
-        body: dict[str, Any] = {"status": status}
-        if error is not None:
-            body["error"] = error[:500]
-        if details is not None:
-            body["details"] = details
-        try:
-            resp = self._request(
-                "PUT",
-                f"/api/analyze/extras/{extra_id}/steps/package",
-                json=body,
-            )
-            if resp.status_code >= 400:
-                log.warning(
-                    "package.extra_step.upsert_failed",
-                    extra_id=extra_id,
-                    status=status,
-                    http=resp.status_code,
-                    body=resp.text[:300],
-                )
-        except Exception as e:
-            log.warning(
-                "package.extra_step.upsert_exception",
-                extra_id=extra_id,
-                status=status,
-                error=str(e)[:200],
-            )
+        extra's state with it. Answers and raises as upsert_step."""
+        return self._put_step(f"/api/analyze/extras/{extra_id}/steps/package", status, error,
+                              details, "package.extra_step", extra_id=extra_id)
 
-    def extra_packaging_complete(
-        self, extra_id: str, manifest: dict[str, Any],
-    ) -> dict[str, Any] | None:
+    def extra_packaging_complete(self, extra_id: str, manifest: dict[str, Any]) -> Handover:
         """Hand the catalog an extra's package: its manifest, with the
         source block. The catalog records it (codec, size, peak bit rate,
         package size) and makes the extra playable, and answers {extraId,
-        itemId, packaged, durationMs}. Returns that answer ({} when it has
-        no JSON object), or None when the catalog didn't take the package
-        (an HTTP error, no answer): only the catalog's word makes an extra
-        playable, so the extras loop then fails the step and the
-        catalog's retry runs the chain again."""
-        try:
-            resp = self._request(
-                "POST",
-                f"/api/extras/{extra_id}/packaging-complete",
-                json=manifest,
-            )
-        except Exception as e:
-            log.warning("extra_packaging_complete.exception", extra_id=extra_id,
-                        error=str(e)[:200])
-            return None
-        if resp.status_code >= 400:
-            log.warning("extra_packaging_complete.refused", extra_id=extra_id,
-                        status=resp.status_code, body=resp.text[:300])
-            return None
-        try:
-            answer = resp.json()
-        except ValueError:
-            return {}
-        return answer if isinstance(answer, dict) else {}
+        itemId, packaged, durationMs}: only its word makes an extra
+        playable."""
+        return self._hand_over(f"/api/extras/{extra_id}/packaging-complete", manifest,
+                               extra_id=extra_id)
 
     def extra_packaging_complete_v2(self, extra_id: str, payload: dict[str, Any]) -> Handover:
         """Hand the catalog an extra the packager put in its title's
@@ -798,23 +822,3 @@ class KatalogClient:
         catalog's response as it is: the reporter tells an older catalog's
         404 from a refusal. Raises on a transport error."""
         return self._request("PUT", f"/api/analyze/rules/{worker}", json=payload)
-
-    def fail(self, item_id: str, reason: str) -> None:
-        """Catastrophic-failure fallback (source file missing, etc.).
-        Sets transcode=failed via the same global handler the analyzer
-        uses; logs are captured in the audit row."""
-        try:
-            resp = self._request(
-                "POST",
-                f"/api/analyze/items/{item_id}/fail",
-                json={"reason": reason},
-            )
-            if resp.status_code >= 400:
-                log.warning(
-                    "transcode.fail.report_failed",
-                    item_id=item_id,
-                    status=resp.status_code,
-                    body=resp.text[:300],
-                )
-        except Exception as e:
-            log.warning("transcode.fail.exception", item_id=item_id, error=str(e)[:200])

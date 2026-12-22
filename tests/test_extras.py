@@ -27,7 +27,13 @@ from packager import extras, worker
 from packager import packager as pk
 from packager.config import Config
 from packager.events import is_retry, parse_envelope, parse_extra_id, parse_item_id
-from packager.katalog import ClaimedExtra, KatalogClient
+from packager.katalog import (
+    ClaimedExtra,
+    Handover,
+    KatalogClient,
+    Unavailable,
+    Unrecorded,
+)
 
 EXTRA = "1b5c2a8e-0000-4000-8000-0000000000e1"
 PARENT = "c0ffee00-0000-4000-8000-000000000007"
@@ -374,7 +380,7 @@ def test_an_extra_that_is_unknown_or_removed() -> None:
     removed = _client(lambda _r: httpx.Response(
         200, json=record(removedAt="2026-10-05T08:00:00Z"))).get_extra(EXTRA)
     assert removed is not None and removed.removed
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(Unavailable, match="http 503"):
         _client(lambda _r: httpx.Response(503)).get_extra(EXTRA)
 
 
@@ -383,12 +389,12 @@ def test_an_extras_package_step() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         writes.append((request.method, request.url.path, json.loads(request.content)))
-        return httpx.Response(500 if len(writes) == 2 else 200, json={})
+        return httpx.Response(200, json={})
 
     client = _client(handler)
-    client.upsert_extra_step(EXTRA, "in_progress")
-    client.upsert_extra_step(EXTRA, "failed", error="x" * 600)   # a 500, swallowed
-    client.upsert_extra_step(EXTRA, "done", details="v=avc1.64001f a=1 subs=0 dur_s=1.2")
+    assert client.upsert_extra_step(EXTRA, "in_progress")
+    assert client.upsert_extra_step(EXTRA, "failed", error="x" * 600)
+    assert client.upsert_extra_step(EXTRA, "done", details="v=avc1.64001f a=1 subs=0 dur_s=1.2")
     step = f"/api/analyze/extras/{EXTRA}/steps/package"
     assert writes == [
         ("PUT", step, {"status": "in_progress"}),
@@ -399,7 +405,14 @@ def test_an_extras_package_step() -> None:
     def down(_request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no route")
 
-    _client(down).upsert_extra_step(EXTRA, "done")   # logged, not raised
+    # The start is best effort; what became of the extra is owed.
+    assert _client(down).upsert_extra_step(EXTRA, "in_progress") is False
+    for status in ("done", "failed"):
+        with pytest.raises(Unrecorded, match="ConnectError"):
+            _client(down).upsert_extra_step(EXTRA, status)
+        with pytest.raises(Unrecorded, match="http 500"):
+            _client(lambda _r: httpx.Response(500)).upsert_extra_step(EXTRA, status)
+        assert _client(lambda _r: httpx.Response(404)).upsert_extra_step(EXTRA, status) is False
 
 
 def test_an_extras_packaging_complete() -> None:
@@ -412,16 +425,18 @@ def test_an_extras_packaging_complete() -> None:
 
     manifest = {"version": 2, "itemId": EXTRA, "type": "extra", "parentId": PARENT,
                 "source": {"codec": "h264"}}
-    assert _client(handler).extra_packaging_complete(EXTRA, manifest) == answer
+    assert _client(handler).extra_packaging_complete(EXTRA, manifest) == Handover(
+        True, 200, answer, None)
     assert sent == [("POST", f"/api/extras/{EXTRA}/packaging-complete", manifest)]
 
 
 @pytest.mark.parametrize(("respond", "expected"), [
-    (lambda _r: httpx.Response(500, text="boom"), None),
-    (lambda _r: httpx.Response(404), None),           # removed while it packaged
-    (lambda _r: httpx.Response(200, text="ok"), {}),  # taken, without a JSON answer
+    # Removed while it packaged.
+    (lambda _r: httpx.Response(404), Handover(False, 404, {}, "the catalog answered 404: ")),
+    # Taken, without a JSON answer.
+    (lambda _r: httpx.Response(200, text="ok"), Handover(True, 200, {}, None)),
 ])
-def test_an_extras_packaging_complete_the_catalog_did_not_answer(respond, expected) -> None:
+def test_an_extras_packaging_complete_the_catalog_answered(respond, expected) -> None:
     assert _client(respond).extra_packaging_complete(EXTRA, {}) == expected
 
 
@@ -429,7 +444,10 @@ def test_an_extras_packaging_complete_without_a_catalog() -> None:
     def down(_request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no route")
 
-    assert _client(down).extra_packaging_complete(EXTRA, {}) is None
+    with pytest.raises(Unrecorded, match="ConnectError"):
+        _client(down).extra_packaging_complete(EXTRA, {})
+    with pytest.raises(Unrecorded, match="http 500"):
+        _client(lambda _r: httpx.Response(500)).extra_packaging_complete(EXTRA, {})
 
 
 # ----------------------------------------------------------------- the loop
@@ -459,6 +477,9 @@ class Message:
 
     def error(self) -> None:
         return None
+
+    def partition(self) -> int:
+        return 0
 
     def offset(self) -> int:
         return self._offset
@@ -498,7 +519,6 @@ class Catalog:
     def __init__(self, state: str | None, *, complete: int = 200, **fields: object) -> None:
         self.record = None if state is None else record(state, **fields)
         self.complete = complete
-        self.fail_reads = False
         self.reads: list[str] = []
         self.writes: list[tuple[str, str, object]] = []
 
@@ -509,8 +529,6 @@ class Catalog:
             if path == "/api/settings":
                 return httpx.Response(200, json={
                     "packager.language_whitelist": {"valueText": "en,de"}})
-            if self.fail_reads:
-                return httpx.Response(503)
             if path == f"/api/analyze/extras/{EXTRA}" and self.record is not None:
                 return httpx.Response(200, json=self.record)
             return httpx.Response(404)
@@ -749,14 +767,14 @@ def test_a_run_that_fails_fails_the_step_and_keeps_the_handoff(
     assert broker.committed == [0]
 
 
-@pytest.mark.parametrize("status", [500, 404])
-def test_a_package_the_catalog_did_not_take_fails_the_step(
-    monkeypatch: pytest.MonkeyPatch, extra_files, status: int,
+def test_a_package_the_catalog_refuses_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch, extra_files,
 ) -> None:
     # On disk, but unknown to the catalog: nothing would play it, nothing
     # would repair it. Failed, so the catalog's retry runs the chain again.
+    # (A 404, and a catalog that is away: test_catalog_away.py.)
     source, inbox = extra_files
-    catalog = Catalog("transcoded", path=str(source), complete=status)
+    catalog = Catalog("transcoded", path=str(source), complete=409)
     run(monkeypatch, [transcoded()], catalog)
     assert [(m, p, b.get("status")) for m, p, b in catalog.writes] == [
         ("PUT", STEP, "in_progress"), ("POST", COMPLETE, None), ("PUT", STEP, "failed")]
@@ -817,20 +835,6 @@ def test_what_an_extras_manifest_names_it_after(
     else:
         assert calls == []
         assert catalog.writes == [("PUT", STEP, {"status": "failed", "error": error})]
-
-
-def test_a_catalog_that_does_not_answer_fails_the_step_and_commits(
-    monkeypatch: pytest.MonkeyPatch, extra_files,
-) -> None:
-    source, _inbox = extra_files
-    catalog = Catalog("transcoded", path=str(source))
-    catalog.fail_reads = True
-    broker, calls = run(monkeypatch, [transcoded()], catalog)
-    assert calls == []
-    [(_m, path, body)] = catalog.writes
-    assert path == STEP and body["status"] == "failed"
-    assert body["error"].startswith("worker bug: ")
-    assert broker.committed == [0]
 
 
 # --------------------------------------------------------------------- main

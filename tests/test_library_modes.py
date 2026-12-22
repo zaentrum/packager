@@ -346,7 +346,7 @@ def test_a_version_in_place_whose_original_is_not_the_catalogs_is_never_reported
     binaries: Binaries, share: Share, change: str,
 ) -> None:
     body = record(share, "establish")
-    run(body, Catalog(status=500))
+    run(body, Catalog(status=422))
     kept_at = share.version_dir / NAME
     if change == "gone":
         kept_at.unlink()
@@ -375,7 +375,7 @@ def test_a_version_placed_before_the_modes_is_reported_as_it_is(
     # Its run kept the original at its arrival and lost its handover; the
     # catalog now names the run an establish. Nothing is renamed into a
     # version folder that is written already.
-    catalog = Catalog(status=500)
+    catalog = Catalog(status=422)
     run(record(share, None, name=None), catalog)
     placed = share.tree(share.version_dir)
     catalog = Catalog()
@@ -413,7 +413,7 @@ def test_an_establish_names_its_original_as_its_recorded_source_does(
 ) -> None:
     # A source recorded before the record logic named files as the library
     # does: the version would keep a file its source doesn't name.
-    run(record(share, None, name=None), Catalog(status=500))
+    run(record(share, None, name=None), Catalog(status=422))
     source = json.loads((share.source_dir / "source.json").read_text())
     source["file"]["name"] = "Sintel (2010).mkv"
     (share.source_dir / "source.json").write_bytes(rec.json_bytes(source))
@@ -552,7 +552,7 @@ def test_a_takein_whose_handover_was_lost_is_reported_again(
     assert not share.staging.exists() and _left(share) == []
 
 
-@pytest.mark.parametrize("status", [409, 500])
+@pytest.mark.parametrize("status", [409, 422])
 def test_a_refused_takein_keeps_its_version_and_reports_it_again(
     binaries: Binaries, share: Share, status: int,
 ) -> None:
@@ -599,7 +599,7 @@ def test_a_version_folder_that_is_not_a_takeins_is_never_written_over(
     binaries: Binaries, share: Share, left: str,
 ) -> None:
     body = record(share, "takein")
-    go(body, Catalog(status=500))
+    go(body, Catalog(status=422))
     vdir = share.version_dir
     if left == "a package":
         (vdir / "hls").mkdir()

@@ -106,8 +106,9 @@ class Catalog:
     def get_steps(self, _id: str) -> dict:
         return {"transcode": "not_applicable"}
 
-    def upsert_step(self, _id: str, status: str, **kw: object) -> None:
+    def upsert_step(self, _id: str, status: str, **kw: object) -> bool:
         self.written.append((status, kw))
+        return True
 
     upsert_extra_step = upsert_step
 

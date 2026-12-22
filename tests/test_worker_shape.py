@@ -14,7 +14,7 @@ import os
 import pytest
 
 from packager.config import Config
-from packager.katalog import ClaimedItem
+from packager.katalog import ClaimedItem, Handover
 
 
 def test_config_from_env_requires_url(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,11 +174,11 @@ def test_worker_hands_the_packager_the_source_and_its_tracks(
         def settings(self) -> dict:
             return {}
 
-        def upsert_step(self, *_args, **_kw) -> None:
-            pass
+        def upsert_step(self, *_args, **_kw) -> bool:
+            return True
 
-        def packaging_complete(self, *_args) -> None:
-            pass
+        def packaging_complete(self, *_args) -> Handover:
+            return Handover(True, 200, {}, None)
 
     overrides = [{"kind": "audio", "ordinal": 0, "language": "zxx"}]
     files = [{"path": str(source.parent / "movie.en.srt"), "language": "eng"}]

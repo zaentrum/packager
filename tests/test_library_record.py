@@ -16,6 +16,7 @@ from packager.katalog import (
     ClaimedItem,
     KatalogClient,
     LibraryRecordError,
+    Unrecorded,
     parse_extra_library,
     parse_item_library,
 )
@@ -321,7 +322,6 @@ def test_a_handover_the_catalog_takes(call: str, path: str, key: str) -> None:
     (lambda _r: httpx.Response(422, json={"error": "broken chain"}), 422,
      'the catalog answered 422: {"error":"broken chain"}'),
     (lambda _r: httpx.Response(404), 404, "the catalog answered 404"),
-    (lambda _r: httpx.Response(500, text="boom"), 500, "the catalog answered 500: boom"),
 ])
 def test_a_handover_the_catalog_refuses(respond, status: int, says: str) -> None:
     got = _client(respond).packaging_complete_v2(ITEM, {})
@@ -351,6 +351,22 @@ def test_a_handover_without_an_answer() -> None:
     def down(_request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no route")
 
-    got = _client(down).extra_packaging_complete_v2(EXTRA, {})
-    assert (got.taken, got.status) == (False, None)
-    assert got.error == "no answer: no route"
+    # Neither taken nor refused: it is owed, and `again` sends it.
+    with pytest.raises(Unrecorded) as owed:
+        _client(down).extra_packaging_complete_v2(EXTRA, {})
+    assert (owed.value.reason, owed.value.limited) == ("ConnectError", False)
+
+
+def test_a_handover_that_is_neither_taken_nor_refused_is_sent_again() -> None:
+    answers = [httpx.Response(500, text="boom"), httpx.Response(200, json={"current": True})]
+    sent: list[object] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return answers.pop(0)
+
+    with pytest.raises(Unrecorded) as owed:
+        _client(handler).packaging_complete_v2(ITEM, {"versionId": VERSION})
+    assert (owed.value.reason, owed.value.limited, owed.value.failure) == ("http 500", True, False)
+    got = owed.value.again()
+    assert got.taken and sent == [{"versionId": VERSION}] * 2

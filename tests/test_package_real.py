@@ -30,7 +30,7 @@ import pytest
 from packager import extras, hls, worker
 from packager import packager as pk
 from packager.hls import parse_attributes
-from packager.katalog import ClaimedExtra
+from packager.katalog import ClaimedExtra, Handover
 from packager.renditions import resolve_inputs
 
 
@@ -531,11 +531,13 @@ def test_worker_consumes_the_handoff(tmp_path: Path, monkeypatch, handoff) -> No
         def settings(self) -> dict:
             return {"packager.language_whitelist": "en,de"}
 
-        def upsert_step(self, _id: str, status: str, **kw: object) -> None:
+        def upsert_step(self, _id: str, status: str, **kw: object) -> bool:
             self.steps.append((status, kw))
+            return True
 
-        def packaging_complete(self, _id: str, manifest: dict) -> None:
+        def packaging_complete(self, _id: str, manifest: dict) -> Handover:
             self.manifests.append(manifest)
+            return Handover(True, 200, {}, None)
 
     from packager.katalog import ClaimedItem
     client = Client()
@@ -821,13 +823,14 @@ class _ExtrasCatalog:
     def settings(self) -> dict:
         return {}
 
-    def upsert_extra_step(self, _id: str, status: str, **kw: object) -> None:
+    def upsert_extra_step(self, _id: str, status: str, **kw: object) -> bool:
         self.steps.append((status, kw))
+        return True
 
-    def extra_packaging_complete(self, _id: str, manifest: dict) -> dict:
+    def extra_packaging_complete(self, _id: str, manifest: dict) -> Handover:
         self.packages.append(manifest)
-        return {"extraId": _id, "itemId": self.extra.parent_id, "packaged": True,
-                "durationMs": manifest["durationMs"]}
+        return Handover(True, 200, {"extraId": _id, "itemId": self.extra.parent_id,
+                                    "packaged": True, "durationMs": manifest["durationMs"]}, None)
 
 
 def _package_extra(catalog: _ExtrasCatalog) -> Path:

@@ -44,7 +44,8 @@ packager never works one out. The catalog writes everything else in the
 title's folder (item.json, metadata.json, events/).
 
 Staging: `<stagingDir>/` holds the run's sentinel `.packaging`
-({startedAt, pid, host}) beside what it builds, `source/` and `version/`
+({startedAt, pid, host}, and what it works from: {mode, sourceId,
+handoff}) beside what it builds, `source/` and `version/`
 for an item, `extra/` for an extra, so the sentinel never enters the
 record. A run starts by removing what an earlier run of the same version
 left there. The startup sweep removes entries of runs that started more
@@ -75,6 +76,7 @@ import structlog
 from . import libv2_records as rec
 from . import records
 from .katalog import (
+    _UUID,
     ADD,
     ESTABLISH,
     TAKEIN,
@@ -146,12 +148,13 @@ def copy_new(src: Path, dst: Path) -> None:
 
 # ---------------------------------------------------------------- staging
 
-def open_staging(staging_dir: Path) -> None:
+def open_staging(staging_dir: Path, run: dict[str, Any] | None = None) -> None:
     """The run's staging folder, empty but for its sentinel: what an
     earlier run of the same version left there goes first (one run per
     version at a time, as an item's events share a Kafka partition), an
     original it left in it back where it came from before anything else
-    (releasable). Raises PackageError, removing nothing, when it holds one
+    (releasable). `run` is what the run works from, which its sentinel keeps
+    (run_of). Raises PackageError, removing nothing, when it holds one
     that can't be put back."""
     if os.path.lexists(staging_dir):
         if not releasable(staging_dir):
@@ -160,7 +163,64 @@ def open_staging(staging_dir: Path) -> None:
     staging_dir.mkdir(parents=True)
     (staging_dir / SENTINEL).write_bytes(rec.json_bytes({
         "startedAt": utc_now(), "pid": os.getpid(), "host": socket.gethostname(),
+        **(run or {}),
     }))
+
+
+def _run(lib: ItemLibrary, handoff: str | None) -> dict[str, Any]:
+    return {"mode": lib.build.mode, "sourceId": lib.source.source_id, "handoff": handoff}
+
+
+def run_of(staging_dir: Path) -> dict[str, Any] | None:
+    """What the run whose staging folder this is worked from ({mode,
+    sourceId, handoff}, as its sentinel keeps it); None when it is gone,
+    can't be read or doesn't say (an older packager's)."""
+    try:
+        doc = json.loads((staging_dir / SENTINEL).read_bytes())
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) and "handoff" in doc else None
+
+
+def recorded_run(lib: ItemLibrary, handoff: str | None) -> Path | None:
+    """The staging folder of a package run of this handoff whose version the
+    catalog has recorded already, but not the step: the run died between the
+    two (finish removes the folder after both). The version is the item's
+    current one, and the record names the next one to build by now."""
+    version_id = (lib.current or {}).get("versionId")
+    if not isinstance(version_id, str) or not _UUID.fullmatch(version_id):
+        return None
+    staging = Path(lib.build.staging_dir).parent / version_id
+    run = run_of(staging)
+    if run is None or run.get("mode") == TAKEIN:
+        return None
+    same = (run["handoff"], run.get("sourceId")) == (handoff, lib.source.source_id)
+    return staging if same else None
+
+
+def recorded_takein(lib: ItemLibrary) -> bool:
+    """Whether the version the record names holds the original of a takein
+    the catalog has recorded already, but not its step (as recorded_run):
+    the record names it to add the package to."""
+    run = run_of(Path(lib.build.staging_dir)) if lib.build.mode == ADD else None
+    return run is not None and run.get("mode") == TAKEIN
+
+
+def of_older_handoff(lib: ItemLibrary, inbox: Path | None, handoff: str | None) -> bool:
+    """Whether the version in place already was built from another handoff
+    than this one: its run died, or its handover was not taken, and the item
+    was encoded again since. By what that run worked from, or where nothing
+    says, by a handoff written after the version was complete."""
+    run = run_of(Path(lib.build.staging_dir))
+    if run is not None:
+        return _others(run["handoff"], handoff)
+    if inbox is None or handoff is None:
+        return False
+    try:
+        complete = (Path(lib.build.version_dir) / COMPLETE).stat().st_mtime_ns
+        return _handoff_file(inbox).stat().st_mtime_ns > complete
+    except OSError:
+        return False
 
 
 def remove_staging(staging_dir: Path) -> None:
@@ -388,6 +448,7 @@ class SidecarCopy:
 def package_version(
     item: ClaimedItem, inputs: PackageInputs, *, options: PackageOptions,
     language_whitelist: list[str] | None = None, keep_original_if_single: bool = True,
+    handoff: str | None = None,
 ) -> Placed:
     """Package an item whose worker record carries a library block into
     its version folder (contract section 1.4, steps 1-9; the handover,
@@ -413,7 +474,8 @@ def package_version(
     Neither is ever written over. A run that fails removes its staging
     folder, the original back where it came from first; one that dies
     leaves both to the next run of its version, or to the startup sweep,
-    which put the original back the same way. An add puts the package
+    which put the original back the same way. `handoff` is the inputs'
+    handoff_id, which the staging folder keeps (run_of). An add puts the package
     into the version folder there already (_add_package); a takein is
     never packaged (take_in)."""
     lib = _library(item)
@@ -428,7 +490,7 @@ def package_version(
     if lib.build.mode == ADD:
         return _add_package(item, lib, inputs, options=options,
                             language_whitelist=language_whitelist,
-                            keep_original_if_single=keep_original_if_single)
+                            keep_original_if_single=keep_original_if_single, handoff=handoff)
     if os.path.lexists(vdir):
         return _version_there(item)
     if os.path.lexists(sdir) and not (sdir / SUMS).is_file():
@@ -438,7 +500,7 @@ def package_version(
         _at_its_arrival(original, lib)
         _named_as_its_source_names_it(item, lib)
     fixity = _check_original(original, lib.source.size_bytes, lib.source.qh1, "the original")
-    open_staging(staging)
+    open_staging(staging, _run(lib, handoff))
     try:
         return _stage_version(item, lib, inputs, staging, fixity, options=options,
                               language_whitelist=language_whitelist,
@@ -610,6 +672,7 @@ def _into_the_record(
 def _add_package(
     item: ClaimedItem, lib: ItemLibrary, inputs: PackageInputs, *, options: PackageOptions,
     language_whitelist: list[str] | None, keep_original_if_single: bool,
+    handoff: str | None,
 ) -> Placed:
     """Add a package to a version folder that holds only its original
     (build mode add), its version.json as it is, never written again:
@@ -649,7 +712,7 @@ def _add_package(
     _check_original(original, lib.source.size_bytes, lib.source.qh1, "the original")
     if not (sdir / SUMS).is_file():
         raise PackageError(f"versions/{vid} is there, but its source sources/{sid} is not")
-    open_staging(staging)
+    open_staging(staging, _run(lib, handoff))
     vstage = staging / "version"
     try:
         vstage.mkdir()
@@ -1116,7 +1179,7 @@ def take_in(item: ClaimedItem) -> Placed:
     _at_its_arrival(original, lib)
     _named_as_its_source_names_it(item, lib)
     fixity = _check_original(original, lib.source.size_bytes, lib.source.qh1, "the original")
-    open_staging(staging)
+    open_staging(staging, _run(lib, None))
     try:
         (staging / "version").mkdir()
         probe = records.probe_original(original)
@@ -1259,20 +1322,69 @@ def extra_payload(
     }
 
 
-def finish(staging_dir: str, *inboxes: Path | None) -> None:
-    """Once the catalog took the handover: the run's staging folder (its
-    sentinel is all that is left there) and the transcoder's handoff go.
-    Best effort."""
+def finish(staging_dir: str, inbox: Path | None = None, handoff: str | None = None) -> None:
+    """Once the catalog has recorded the package and the step: the run's
+    staging folder (its sentinel is all that is left there) and the
+    transcoder's handoff go (drop_handoff). Best effort."""
     remove_staging(Path(staging_dir))
-    for inbox in inboxes:
-        if inbox is not None and os.path.lexists(inbox) and not _remove(inbox):
-            log.warning("packager.library.inbox_cleanup_failed", dir=str(inbox))
+    drop_handoff(inbox, handoff)
+
+
+def drop_handoff(inbox: Path | None, handoff: str | None) -> None:
+    """Remove the handoff a run packaged, once the catalog has recorded the
+    package and the step: the one it read (its handoff_id) and no other. An
+    inbox that holds another by now, or none (the transcoder empties it, and
+    writes renditions.json last), is a newer encode's, and stays. Best
+    effort: the transcoder empties an inbox before it writes to it."""
+    if inbox is None or handoff in (None, UNREADABLE):
+        return
+    if handoff_id(inbox) != handoff:
+        log.warning("packager.inbox.kept", dir=str(inbox), why="not the handoff that was packaged")
+    elif not _remove(inbox):
+        log.warning("packager.inbox.cleanup_failed", dir=str(inbox))
 
 
 # ---------------------------------------------------------------- inputs
 
 def has_handoff(inbox: Path) -> bool:
     return (inbox / CONTRACT_FILE).is_file() or (inbox / PREPARED_FILE).is_file()
+
+
+def _handoff_file(inbox: Path) -> Path:
+    """The file that makes an inbox a handoff, the last one written."""
+    contract = inbox / CONTRACT_FILE
+    return contract if contract.is_file() else inbox / PREPARED_FILE
+
+
+# What handoff_id says where it can't tell.
+UNREADABLE = "unreadable"
+
+
+def handoff_id(inbox: Path) -> str | None:
+    """What tells an inbox's handoff from the next one written there: when
+    its last file was written and, of a renditions.json, what it says. None
+    when the inbox holds none, UNREADABLE when it can't be read. No inode:
+    some network file systems give an unchanged file another."""
+    path = _handoff_file(inbox)
+    try:
+        st = path.stat()
+        says = rec.sha_bytes(path.read_bytes()) if path.name == CONTRACT_FILE else st.st_size
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return UNREADABLE
+    return f"{path.name} {st.st_mtime_ns} {says}"
+
+
+def _others(before: str | None, now: str | None) -> bool:
+    """Whether two handoff_ids are known to be of two handoffs."""
+    return before != now and UNREADABLE not in (before, now)
+
+
+def encoded_again(handoffs: dict[Path, str | None]) -> bool:
+    """Whether an inbox holds another handoff than when the run began, or
+    none any more: the item is being encoded again, or was."""
+    return any(_others(before, handoff_id(inbox)) for inbox, before in handoffs.items())
 
 
 def handoff(inbox_dir: str, legacy_inbox: Path, original: str,

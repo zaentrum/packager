@@ -222,8 +222,9 @@ class Catalog:
     def get_steps(self, _id: str) -> dict:
         return dict(self.steps)
 
-    def upsert_step(self, _id: str, status: str, **kw: object) -> None:
+    def upsert_step(self, _id: str, status: str, **kw: object) -> bool:
         self.written.append((status, kw))
+        return True
 
     upsert_extra_step = upsert_step
 
@@ -355,7 +356,8 @@ def test_the_run_builds_in_staging_and_the_record_sees_nothing_until_the_renames
         seen.append((out_root, sorted(p.name for p in share.staging.iterdir()),
                      share.item_dir.exists()))
         sentinel = json.loads((share.staging / pk.SENTINEL).read_text())
-        assert set(sentinel) == {"startedAt", "pid", "host"}
+        assert set(sentinel) == {"startedAt", "pid", "host", "mode", "sourceId", "handoff"}
+        assert (sentinel["sourceId"], sentinel["handoff"]) == (SOURCE, None)
 
     binaries.hooks.append(look)
     run(share.record(), Catalog())
@@ -432,7 +434,7 @@ def test_a_run_that_dies_after_the_renames_is_reported_again(
     assert not share.staging.exists() and not share.inbox.exists()
 
 
-@pytest.mark.parametrize("status", [409, 422, 500])
+@pytest.mark.parametrize("status", [400, 409, 422])
 def test_a_handover_the_catalog_refuses_fails_the_step_and_keeps_the_version(
     binaries: Binaries, share: Share, status: int,
 ) -> None:
@@ -902,7 +904,7 @@ def test_an_extra_the_catalog_gives_no_title_is_called_what_it_is(
 
 def test_an_extra_in_place_already_is_reported_again(binaries: Binaries, share: Share) -> None:
     x = ExtraShare(share)
-    catalog = Catalog(status=500)
+    catalog = Catalog(status=422)
     run_extra(x.record(), catalog)
     assert catalog.statuses == ["in_progress", "failed"]
     placed = share.tree(x.extra_dir)

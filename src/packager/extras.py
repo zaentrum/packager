@@ -38,10 +38,12 @@ Per message, as the item loop does it (worker.run_worker):
      and its kind (`extraKind`). The packager's options and language
      settings are an item's.
   5. `POST /api/extras/{id}/packaging-complete` with the manifest and the
-     source block. Only once the catalog has taken it is the step `done`
-     and the handoff removed. When it hasn't, the step fails, unlike an
-     item's, which is done regardless: only the catalog's word makes an
-     extra playable, so its retry runs the chain again.
+     source block. Only once the catalog has taken it is the step `done`,
+     and only then the handoff removed (worker.Result). When the catalog
+     refuses it, the step fails: only its word makes an extra playable.
+  6. A catalog that cannot answer the record, or has not taken what became
+     of the extra, leaves the message uncommitted, as in the item loop
+     (worker.Messages).
 
 A record with a library block (library v2) is packaged into its title's
 `extras/<extraId>/` in the library tree instead, built in the record's
@@ -54,9 +56,10 @@ the step is done, as always, only once the catalog has taken it.
 from __future__ import annotations
 
 import os
-import shutil
 import threading
 import time
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +67,7 @@ import structlog
 
 from . import library
 from .events import build_consumer, is_retry, parse_envelope, parse_extra_id
-from .katalog import ClaimedExtra, KatalogClient
+from .katalog import ClaimedExtra, Handover, KatalogClient
 from .packager import (
     PACKAGES_ROOT,
     PackageOptions,
@@ -74,7 +77,14 @@ from .packager import (
     package_item,
 )
 from .renditions import PACKAGE_EXTRA, ContractError, resolve_inputs
-from .worker import _details, _parse_settings, _source_block, _with_settings
+from .worker import (
+    Messages,
+    Result,
+    _details,
+    _parse_settings,
+    _source_block,
+    _with_settings,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -103,17 +113,26 @@ def extra_inbox_dir(extra_id: str) -> Path:
     return _INBOX_ROOT / f"extra-{extra_id}"
 
 
-def _cleanup_inbox(extra_id: str) -> None:
-    """Drop the extra's handoff once its package is in the catalog.
-    Best-effort, as for an item: the transcoder clears it before its next
-    run anyway."""
-    inbox = extra_inbox_dir(extra_id)
-    if not inbox.exists():
-        return
-    try:
-        shutil.rmtree(inbox)
-    except OSError as e:
-        log.warning("packager.extra.inbox.cleanup_failed", extra_id=extra_id, error=str(e))
+def _extra_result(
+    extra_id: str, client: KatalogClient, hand_over: Callable[[], Handover], details: str,
+    finish: Callable[[Handover], object],
+) -> Result:
+    """The Result of an extra's run."""
+    def refused(handed: Handover) -> None:
+        if handed.status == 404:
+            # The extra is gone: there is nothing to record a failure on.
+            log.warning("packager.extra.gone", extra_id=extra_id)
+            return
+        client.upsert_extra_step(extra_id, "failed",
+                                 error=f"packaging-complete: {handed.error}"[:500])
+
+    def done() -> bool:
+        if client.upsert_extra_step(extra_id, "done", details=details):
+            return True
+        log.error("packager.extra.step_refused", extra_id=extra_id)
+        return False
+
+    return Result(hand_over=hand_over, refused=refused, done=done, finish=finish)
 
 
 def _text(value: object) -> str | None:
@@ -154,6 +173,7 @@ def _process_extra(
         return
 
     inbox = extra_inbox_dir(extra.id)
+    handoff = library.handoff_id(inbox)
     try:
         inputs = resolve_inputs(inbox, extra.path, PACKAGE_EXTRA)
     except ContractError as e:
@@ -214,27 +234,22 @@ def _process_extra(
     seconds = round(time.monotonic() - t0, 2)
 
     source = _source_block(inputs, extra.path)
-    answer = client.extra_packaging_complete(
-        extra.id, {**manifest, "source": source} if source else manifest)
-    if answer is None:
-        # The package is on disk, swapped in, but the catalog didn't take
-        # it, and only the catalog's word makes an extra playable: fail
-        # the step, so its retry runs the chain again. The handoff stays,
-        # as after any failure.
-        client.upsert_extra_step(
-            extra.id, "failed", error="packaging-complete: the catalog did not take the package")
-        return
+    payload = {**manifest, "source": source} if source else manifest
     details = _details(manifest, seconds, stereo)
-    client.upsert_extra_step(extra.id, "done", details=details)
-    _cleanup_inbox(extra.id)
-    log.info(
-        "packager.extra.done",
-        extra_id=extra.id,
-        parent_id=parent_id,
-        kind=kind,
-        details=details,
-        packaged=answer.get("packaged"),
-    )
+
+    def finish(handed: Handover) -> None:
+        library.drop_handoff(inbox, handoff)
+        log.info(
+            "packager.extra.done",
+            extra_id=extra.id,
+            parent_id=parent_id,
+            kind=kind,
+            details=details,
+            packaged=handed.answer.get("packaged"),
+        )
+
+    _extra_result(extra.id, client, lambda: client.extra_packaging_complete(extra.id, payload),
+                  details, finish)()
 
 
 def _track_languages(extra: ClaimedExtra) -> list[dict[str, Any]] | None:
@@ -261,6 +276,8 @@ def _process_extra_library(
         log.warning("packager.extra.no_path", extra_id=extra.id)
         client.upsert_extra_step(extra.id, "failed", error="the extra's record has no path")
         return
+    handoffs = {p: library.handoff_id(p)
+                for p in (Path(lib.inbox_dir), extra_inbox_dir(extra.id))}
     try:
         inputs, inbox = library.handoff(lib.inbox_dir, extra_inbox_dir(extra.id), extra.path,
                                         PACKAGE_EXTRA)
@@ -303,17 +320,16 @@ def _process_extra_library(
     seconds = round(time.monotonic() - t0, 2)
 
     payload = library.extra_payload(extra.id, lib, placed, _source_block(inputs, extra.path))
-    handed = client.extra_packaging_complete_v2(extra.id, payload)
-    if not handed.taken:
-        client.upsert_extra_step(extra.id, "failed",
-                                 error=f"packaging-complete: {handed.error}"[:500])
-        return
     details = _details(placed.package, seconds, placed.stereo)
-    client.upsert_extra_step(extra.id, "done", details=details)
-    library.finish(lib.staging_dir, inbox, Path(lib.inbox_dir))
-    log.info("packager.extra.done", extra_id=extra.id, kind=extra.kind, details=details,
-             package_id=placed.package.get("packageId"),
-             reported_again=placed.reported_again or None)
+
+    def finish(_handed: Handover) -> None:
+        library.finish(lib.staging_dir, inbox, handoffs[inbox] if inbox is not None else None)
+        log.info("packager.extra.done", extra_id=extra.id, kind=extra.kind, details=details,
+                 package_id=placed.package.get("packageId"),
+                 reported_again=placed.reported_again or None)
+
+    _extra_result(extra.id, client, lambda: client.extra_packaging_complete_v2(extra.id, payload),
+                  details, finish)()
 
 
 def _handle_extra(
@@ -324,7 +340,8 @@ def _handle_extra(
 ) -> None:
     """Resolve, guard and package one extra. The packaging body attributes
     its own errors to the package step; this wrapper owns the resolve and
-    the guards. The caller commits."""
+    the guards. The caller commits, except on Unavailable and Unrecorded
+    (worker.Messages)."""
     retry = is_retry(envelope)
     extra = client.get_extra(extra_id)
     if extra is None:
@@ -361,8 +378,8 @@ def run_extras_worker(
     """Blocking consume loop for the extras, the twin of the item loop
     (worker.run_worker): one message at a time, the offset committed only
     once the extra is fully processed (or definitively skipped or
-    failed), so a crash mid-run packages it again. Exits when `stop` is
-    set."""
+    failed) and the catalog has what became of it, so a crash mid-run
+    packages it again. Exits when `stop` is set."""
     consumer = build_consumer(
         brokers=brokers,
         group_id=group_id,
@@ -376,6 +393,7 @@ def run_extras_worker(
         topic=consume_topic,
         security_protocol=security_protocol,
     )
+    messages = Messages(consumer, stop, "packager.extra")
     try:
         while not stop.is_set():
             try:
@@ -401,20 +419,12 @@ def run_extras_worker(
                 consumer.commit(message=msg)
                 continue
 
-            try:
-                _handle_extra(extra_id, parse_envelope(raw), client, options)
-            except Exception as e:
-                # A catalog that would not answer the record, or a bug in
-                # this loop: the packaging body reports its own errors.
-                # Fail the step + commit to avoid a poison loop.
-                log.exception("packager.extra.process_unexpected", extra_id=extra_id,
-                              error=str(e)[:300])
-                try:
-                    client.upsert_extra_step(extra_id, "failed", error=f"worker bug: {e}"[:500])
-                except Exception:
-                    log.exception("packager.extra.fail_report_failed", extra_id=extra_id)
+            def failed(reason: str, extra_id: str = extra_id) -> None:
+                client.upsert_extra_step(extra_id, "failed", error=reason)
 
-            consumer.commit(message=msg)
+            messages.handle(
+                msg, partial(_handle_extra, extra_id, parse_envelope(raw), client, options),
+                failed, extra_id=extra_id)
     finally:
         consumer.close()
         log.info("packager.extra.consumer.stopped")

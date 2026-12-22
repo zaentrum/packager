@@ -170,11 +170,13 @@ def main() -> int:
 
     uvicorn.run(app, host="0.0.0.0", port=8080, log_config=None)
     stop.set()
+    # The clients stay open while the consumers end: a result on its way to
+    # the catalog still gets there.
+    worker_thread.join(timeout=10)
+    extras_thread.join(timeout=10)
     client.close()
     extras_client.close()
     rules_client.close()
-    worker_thread.join(timeout=10)
-    extras_thread.join(timeout=10)
     return 0
 
 
