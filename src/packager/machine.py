@@ -29,19 +29,24 @@ ROOM_SHARE = 20
 
 _NO_ROOM = (os.strerror(errno.ENOSPC), os.strerror(errno.EDQUOT))
 _NO_MEMORY = (errno.ENOMEM, errno.EAGAIN)
+# A handle the share no longer knows, and a share whose server has gone.
+_STALE = (errno.ESTALE, errno.ENOTCONN)
 
 
 class NotReady(Unavailable):
     """This packager can't do any title's work now. `still` says why it can't
     yet, None once it can. `limited`: it may be this one title's doing (no
     memory), so it is not waited for for ever. `full`: a run filled the disk;
-    one that does so again, with room before it, is too big for it."""
+    one that does so again, with room before it, is too big for it. `moment`:
+    a run met its share gone, and it is there again; that too is taken up
+    again only so often."""
 
     def __init__(self, reason: str, still: Callable[[], str | None] = lambda: None, *,
-                 limited: bool = False, full: bool = False) -> None:
+                 limited: bool = False, full: bool = False, moment: bool = False) -> None:
         super().__init__(reason, limited=limited)
         self.still = still
         self.full = full
+        self.moment = moment
 
 
 def _chain(error: BaseException | None) -> Iterator[BaseException]:
@@ -82,7 +87,10 @@ def make_below(top: Path, folder: Path) -> None:
     one whose disk went away."""
     for name in folder.relative_to(top).parts:
         top = top / name
-        top.mkdir(exist_ok=True)
+        try:
+            top.mkdir(exist_ok=True)
+        except FileNotFoundError as e:       # the folder above went from under it
+            raise FolderMissing(e.errno, e.strerror, str(top)) from e
 
 
 def _unwritable(folders: Iterable[Path], room: int) -> str | None:
@@ -108,10 +116,29 @@ def _unwritable(folders: Iterable[Path], room: int) -> str | None:
     return None
 
 
-def check(error: BaseException | None, *folders: Path) -> None:
+def _lost(error: BaseException | None, folders: tuple[Path, ...]) -> str | None:
+    """By which error a run met its share gone, where it takes files again by
+    now: a folder that could not be made, a handle the share no longer knows,
+    or a path that was not there and is now, or lies below where the run
+    builds. None for any other path that is still not there: that file is
+    missing."""
+    for e in _chain(error):
+        if not isinstance(e, OSError):
+            continue
+        if isinstance(e, FolderMissing) or e.errno in _STALE:
+            return str(e)
+        name = e.filename if e.errno == errno.ENOENT else None
+        if isinstance(name, str) and (os.path.exists(name)
+                                      or any(Path(name).is_relative_to(f) for f in folders)):
+            return str(e)
+    return None
+
+
+def check(error: BaseException | None, *folders: Path,
+          back: Callable[[], bool] = lambda: False) -> None:
     """Raise NotReady where a run that ended with `error` (None: with a file
-    that is not there) ended for the machine's sake. `folders`: where it
-    writes, beside the temporary folder."""
+    that is not there, which `back` looks for again) ended for the machine's
+    sake. `folders`: where it writes, beside the temporary folder."""
     if error is not None and out_of_memory(error):
         raise NotReady("no memory", limited=True) from error
     for e in _chain(error):
@@ -132,6 +159,10 @@ def check(error: BaseException | None, *folders: Path) -> None:
 
     if (why := still()) is not None:
         raise NotReady(why, still, full=full) from error
+    # The folders take a file now. The run may still have met them gone.
+    why = "a file that was not there is there now" if back() else _lost(error, folders)
+    if why is not None:
+        raise NotReady(why, still, moment=True) from error
 
 
 @contextmanager

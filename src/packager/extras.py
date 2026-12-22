@@ -225,7 +225,7 @@ def _package_one_extra(
         # it rather than retry blindly; the scanner marks a gone file
         # missing.
         msg = f"source file missing: {effective_path}"
-        check(None, _built_in(extra))
+        check(None, _built_in(extra), back=partial(os.path.exists, effective_path))
         log.warning("packager.extra.missing_file", extra_id=extra.id, path=effective_path)
         client.upsert_extra_step(extra.id, "failed", error=msg)
         return
@@ -333,7 +333,7 @@ def _process_extra_library(
              path=effective_path, source=inputs.kind, video_renditions=len(inputs.video),
              layout="v2", extra_dir=lib.extra_dir)
     if not os.path.exists(effective_path):
-        check(None, _built_in(extra))
+        check(None, _built_in(extra), back=partial(os.path.exists, effective_path))
         log.warning("packager.extra.missing_file", extra_id=extra.id, path=effective_path)
         client.upsert_extra_step(extra.id, "failed", error=f"source file missing: {effective_path}")
         return

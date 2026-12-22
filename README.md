@@ -142,6 +142,16 @@ mkdir -m 775 /var/lib/katalog/packages
 chart mounts the volume above it, at `/var/lib/katalog`; its job that loads the
 demo content (`jobs.seed`, off by default) makes the folder too.
 
+A share that was gone only for a moment fails no title either. Where the
+folder takes a file again, the packager looks at what the run failed by: a
+folder that could not be made, a handle the share no longer knows, or a path
+that was not there and is now, or that lies below where runs build. A file or
+handoff found missing is looked for once more. In each case the event waits
+and the run starts again, three times at most; the next such run fails the
+step with its error. A path that is still not there, anywhere else, fails it
+at once, and so does a run whose error names no path, such as one of ffmpeg or
+shaka-packager.
+
 An event whose run met a full disk waits too, while less than 10 GiB are free
 after its own files went, or less than a twentieth of the disk where that is
 less. With more free, the title was too big for the disk, and its step fails;

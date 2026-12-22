@@ -135,6 +135,11 @@ CATALOG_PAUSE_SECONDS = 30.0
 # message goes on once the catalog has recorded that. An outage is waited out.
 CATALOG_ERROR_SECONDS = 300.0
 
+# How often a message is taken up again whose run met its share gone for a
+# moment (NotReady.moment). The next such run fails its title: a whole run
+# may take hours, and something else than a share may be at work.
+MOMENTS = 3
+
 # How often a message that waits for the machine reports that its run goes on.
 # The catalog takes a run silent for two hours for dead and sends its event
 # again, maybe to another worker: two would build one title in one folder.
@@ -220,8 +225,10 @@ class Messages:
         self._errored: dict[tuple[int, int, bytes], float] = {}
         # And what the machine must be able to do before it is tried again.
         self._not_ready: dict[tuple[int, int, bytes], _Wait] = {}
-        # And which filled the disk already.
+        # And which filled the disk already, and how often one met its share
+        # gone for a moment.
         self._filled: set[tuple[int, int, bytes]] = set()
+        self._moments: dict[tuple[int, int, bytes], int] = {}
 
     def handle(self, msg: Any, work: Callable[[], object], failed: Callable[[str], object],
                alive: Callable[[bool], tuple[str, bool]] = lambda _first: ("", True),
@@ -250,7 +257,7 @@ class Messages:
             try:
                 self._do(self._owed.get(place, work))
             except (Unavailable, Unrecorded) as e:
-                if not self._waited_out(place, e) and not self._too_big(place, e):
+                if not self._waited_out(place, e) and not self._too_often(place, e):
                     raise
                 if isinstance(e, Unrecorded) and e.failure:
                     # The failure itself is not taken. The catalog retries a
@@ -300,6 +307,7 @@ class Messages:
         self._errored.pop(place, None)
         self._not_ready.pop(place, None)
         self._filled.discard(place)
+        self._moments.pop(place, None)
         self._consumer.commit(message=msg)
 
     def _over(self, place: tuple[int, int, bytes], wait: _Wait,
@@ -333,9 +341,15 @@ class Messages:
         wait.word, wait.heard = word, now
         return None
 
-    def _too_big(self, place: tuple[int, int, bytes], error: Unavailable | Unrecorded) -> bool:
-        """Whether the message's run has filled the disk a second time."""
-        if not (isinstance(error, NotReady) and error.full):
+    def _too_often(self, place: tuple[int, int, bytes], error: Unavailable | Unrecorded) -> bool:
+        """Whether the message's run has filled the disk a second time, or met
+        its share gone for a moment more than MOMENTS times."""
+        if not isinstance(error, NotReady):
+            return False
+        if error.moment:
+            self._moments[place] = self._moments.get(place, 0) + 1
+            return self._moments[place] > MOMENTS
+        if not error.full:
             return False
         again = place in self._filled
         self._filled.add(place)
@@ -543,7 +557,7 @@ def _package_one(
     if inputs.kind == "original" and client.get_steps(item.id).get(TRANSCODE_STEP) == "done":
         # Its handoff is gone: the original would be packaged over the
         # renditions that were encoded for it.
-        check(None, _built_in(item))
+        check(None, _built_in(item), back=partial(library.has_handoff, inbox))
         log.warning("packager.item.handoff_missing", item_id=item.id)
         client.upsert_step(item.id, "failed", error=(
             f"the transcode step is done, but its handoff is not in {inbox}: "
@@ -566,7 +580,7 @@ def _package_one(
         # between the existence check and now. Don't keep retrying;
         # flag it so an operator can re-scan / re-run the transcoder.
         msg = f"source file missing: {effective_path}"
-        check(None, _built_in(item))
+        check(None, _built_in(item), back=partial(os.path.exists, effective_path))
         log.warning("packager.item.missing_file", item_id=item.id, path=effective_path)
         client.upsert_step(item.id, "failed", error=msg)
         return
@@ -746,7 +760,8 @@ def _process_library(
         _finish_recorded(item, client, recorded, inbox, handoffs)
         return
     if inbox is None and client.get_steps(item.id).get(TRANSCODE_STEP) == "done":
-        check(None, _built_in(item))
+        check(None, _built_in(item), back=lambda: library.has_handoff(Path(lib.inbox_dir)) or (
+            not inputs.passed_over and library.has_handoff(legacy_inbox)))
         # Its handoff is gone: packaging the original instead would make a
         # package of another encode than the one the step reported.
         msg = (f"the transcode step is done, but its handoff is in neither {lib.inbox_dir} nor "
@@ -763,7 +778,7 @@ def _process_library(
              path=effective_path, source=inputs.kind, video_renditions=len(inputs.video),
              layout="v2", version_id=lib.build.version_id)
     if not os.path.exists(effective_path):
-        check(None, _built_in(item))
+        check(None, _built_in(item), back=partial(os.path.exists, effective_path))
         log.warning("packager.item.missing_file", item_id=item.id, path=effective_path)
         client.upsert_step(item.id, "failed", error=f"source file missing: {effective_path}")
         return
@@ -903,7 +918,7 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
     log.info("packager.takein.start", item_id=item.id, title=item.title, type=item.type,
              path=original, version_id=lib.build.version_id)
     if not os.path.exists(original):
-        check(None, _built_in(item))
+        check(None, _built_in(item), back=partial(os.path.exists, original))
         log.warning("packager.item.missing_file", item_id=item.id, path=original)
         client.upsert_step(item.id, "failed", error=f"source file missing: {original}",
                            step=TAKEIN_STEP)
