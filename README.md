@@ -61,12 +61,12 @@ uncommitted, the consumer goes back to it and waits 30 seconds between two
 tries, polling in between, so it stays in its group. Nothing is packaged
 again for it, and nothing is deleted.
 
-| The catalog answers | A read (the record, the steps) | A result (`packaging-complete`, `done`, `failed`) |
+| The catalog answers | A read (the record, the steps, the settings) | A result (`packaging-complete`, `done`, `failed`) |
 | --- | --- | --- |
 | no answer, no token, 401, 403, 408, 429, 502, 503, 504 | asked again, without end | sent again, without end |
 | 500 | asked again for five minutes in all, then the step fails | the same; a `failed` is sent without end |
 | an answer that can't be read | as a 500 | taken, with a 2xx |
-| 404 | the record: the title is gone, the event is acked; the steps: the step fails | `packaging-complete`: the title is gone, nothing is written; a step: logged. The event is acked |
+| 404 | the record: the title is gone, the event is acked; the steps: the step fails; the settings: the defaults are used, and a log line says so (`settings.none`) | `packaging-complete`: the title is gone, nothing is written; a step: logged. The event is acked |
 | 409 (a stale version), 422 (a broken chain), another 4xx | the step fails | `packaging-complete`: the step fails with the catalog's words; a step: logged. The event is acked |
 
 The step that fails is the job's own, `package` or `takein`, and never one

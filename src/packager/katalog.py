@@ -507,6 +507,12 @@ def _steps_of(body: Any) -> dict[str, str]:
     return {str(k): str(v) for k, v in body["steps"].items()}
 
 
+def _settings_of(body: Any) -> dict[str, str]:
+    """{key: valueText} of the settings' answer; raises when it is no
+    object."""
+    return {k: (v.get("valueText") or "") for k, v in body.items() if isinstance(v, dict)}
+
+
 def _objects(value: Any) -> list[dict[str, Any]]:
     """The JSON objects of an optional list field; [] when it is absent,
     null or not a list."""
@@ -640,20 +646,16 @@ class KatalogClient:
     # ------------------------------------------------------------ settings
     def settings(self) -> dict[str, str]:
         """Fetch the global key/value settings as a flat {key: valueText}
-        map. Empty dict on any error — callers fall back to their own
-        compile-time defaults. We don't raise here because settings
-        are advisory: a packager that can't reach katalog-app for the
-        language list should still package, just without the language
-        filter."""
-        try:
-            resp = self._request("GET", "/api/settings")
-            resp.raise_for_status()
-            raw = resp.json() or {}
-            return {k: (v.get("valueText") or "") for k, v in raw.items()
-                    if isinstance(v, dict)}
-        except Exception as e:
-            log.warning("settings.fetch_failed", error=str(e)[:200])
+        map. Empty, and logged, only for a catalog without settings (404):
+        the callers' own defaults are then the ones to package with. A
+        failed read is not that. The package would get languages and a
+        loudness nobody set, and nothing would make it again. Raises as
+        _read."""
+        settings = self._read("/api/settings", _settings_of)
+        if settings is None:
+            log.warning("settings.none", note="the catalog has no settings: the defaults are used")
             return {}
+        return settings
 
     # -------------------------------------------------------------- items
     def get_item(self, item_id: str) -> ClaimedItem | None:

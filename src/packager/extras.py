@@ -201,13 +201,13 @@ def _process_extra(
         client.upsert_extra_step(extra.id, "failed", error=msg)
         return
 
-    client.upsert_extra_step(extra.id, "in_progress")
     # The language settings at claim time, as for an item: the DEFAULT=YES
     # pick and the visibility of a trailer's tracks follow the operator's;
     # its stereo loudness too.
     settings = client.settings()
     language_whitelist, keep_original = _parse_settings(settings)
     options = _with_settings(options, settings)
+    client.upsert_extra_step(extra.id, "in_progress")
     track_languages = _track_languages(extra)
 
     t0 = time.monotonic()
@@ -304,9 +304,9 @@ def _process_extra_library(
         client.upsert_extra_step(extra.id, "failed", error=f"source file missing: {effective_path}")
         return
 
-    client.upsert_extra_step(extra.id, "in_progress")
     settings = client.settings()
     language_whitelist, keep_original = _parse_settings(settings)
+    client.upsert_extra_step(extra.id, "in_progress")
     t0 = time.monotonic()
     try:
         placed = library.package_extra(

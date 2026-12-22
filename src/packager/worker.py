@@ -407,16 +407,16 @@ def _process_one(
         client.upsert_step(item.id, "failed", error=msg)
         return
 
-    client.upsert_step(item.id, "in_progress")
-
     # Fetch the language whitelist + anime fallback at claim time so
-    # an operator's Settings edit takes effect on the very next item.
-    # Failures here return {} (logged warning) and package_item falls
-    # through to "all tracks visible" — which is the legacy behaviour
-    # and never wrong, just verbose. The stereo loudness setting too.
+    # an operator's Settings edit takes effect on the very next item. The
+    # stereo loudness setting too. Settings that can't be read are waited
+    # for (Messages), before the step says the run has begun: a package made
+    # without them would not be made again.
     settings = client.settings()
     language_whitelist, keep_original = _parse_settings(settings)
     options = _with_settings(options, settings)
+
+    client.upsert_step(item.id, "in_progress")
 
     t0 = time.monotonic()
     stereo = StereoLoudness()
@@ -594,9 +594,9 @@ def _process_library(
         client.upsert_step(item.id, "failed", error=f"source file missing: {effective_path}")
         return
 
-    client.upsert_step(item.id, "in_progress")
     settings = client.settings()
     language_whitelist, keep_original = _parse_settings(settings)
+    client.upsert_step(item.id, "in_progress")
     t0 = time.monotonic()
     try:
         placed = library.package_version(
