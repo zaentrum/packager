@@ -44,6 +44,7 @@ THIRD_VERSION = "88d2bbbb-4444-4d4e-8f5a-60718293a4b5"
 
 # The calls of a run, as the stand-in names them.
 RECORD, STEPS, COMPLETE, STEP = "record", "steps", "packaging-complete", "step"
+SETTINGS = "settings"
 
 
 class Stop(threading.Event):
@@ -142,9 +143,11 @@ class Catalog:
         self.rig = rig
         self.steps = {"transcode": "done", "package": "pending"}
         self.state = "transcoded"            # an extra's
+        self.settings: dict[str, str] = {}
         self.versions = {VERSION: "building"}
         self.rows = 0                        # packages recorded (a legacy one replaces its row)
         self.errors: list[str] = []
+        self.details: list[str] = []         # what a step in progress says
         self.posts = 0
         # The next answers of a call, one each; None: as it should be.
         self.answers: dict[str, list[object]] = {}
@@ -162,10 +165,10 @@ class Catalog:
             if self.token is not None:
                 return answer(self.token)
             return httpx.Response(200, json={"access_token": "t", "expires_in": 0})
-        if path == "/api/settings":
-            return httpx.Response(200, json={})
         body = json.loads(request.content or b"null")
-        if path.endswith("/packaging-complete"):
+        if path == "/api/settings":
+            call = SETTINGS
+        elif path.endswith("/packaging-complete"):
             call = COMPLETE
         elif path.endswith("/steps"):
             call = STEPS
@@ -196,6 +199,8 @@ class Catalog:
             return httpx.Response(200, json=self.rig.record(self))
         if call == STEPS:
             return httpx.Response(200, json={"steps": self.steps})
+        if call == SETTINGS:
+            return httpx.Response(200, json={k: {"valueText": v} for k, v in self.settings.items()})
         assert body is not None
         if call == COMPLETE:
             self.posts += 1
@@ -203,6 +208,8 @@ class Catalog:
             return httpx.Response(200, json={"packaged": True})
         step, status = path.rsplit("/", 1)[1], body["status"]
         self.steps[step] = status
+        if status == "in_progress" and "details" in body:
+            self.details.append(body["details"])
         if status != "in_progress":
             self.rig.timeline.append((step, status))
             self.rig.look()
@@ -540,7 +547,7 @@ def test_a_new_encode_after_such_a_restart_is_packaged(
 
 # ------------------------------------------- what cannot be read is asked again
 
-UNREAD = [*AWAY, 500, "<html>", "{}", '{"steps": null}', "[]"]
+UNREAD = [*AWAY, 500, "<html>", "{}", '{"steps": null}', "[]", httpx.DecodingError("no gzip")]
 unread = pytest.mark.parametrize("how", UNREAD, ids=lambda h: str(h) if not isinstance(
     h, Exception) else type(h).__name__)
 
@@ -619,6 +626,56 @@ def test_steps_the_catalog_refuses_are_not_no_steps(rig: Rig, status: int) -> No
     assert rig.binaries.builds == 0 and rig.inbox.exists()
 
 
+# ---------------------------------------------- no package without the settings
+
+def _languages(logs: list[dict]) -> list[tuple]:
+    """The languages each package was made with, and how many of its audio
+    tracks they show."""
+    return [(e["whitelist"], e["audio_visible"]) for e in logs
+            if e["event"] == "packager.lang_filter"]
+
+
+@rigs(PACKAGES)
+@pytest.mark.parametrize(("how", "times"), [*((h, 14) for h in AWAY), (500, 3), ("<html>", 3),
+                                            ("[]", 3), ("null", 3)],
+                         ids=lambda v: type(v).__name__ if isinstance(v, Exception) else str(v))
+def test_settings_that_cannot_be_read_are_asked_for_again(rig: Rig, how, times: int) -> None:
+    rig.catalog.settings = {"packager.language_whitelist": "nl, de",
+                            "packager.keep_original_if_single": "false"}
+    rig.away(SETTINGS, how, times)
+    logs = rig.run()
+    rig.ended_well()
+    assert _languages(logs) == [(["nl", "de"], 0)]
+    assert len(events(logs, "unavailable")) == len(rig.broker.stop.waited) == times
+
+
+@rigs(PACKAGES)
+def test_settings_that_stay_a_500_fail_the_step_after_five_minutes(rig: Rig) -> None:
+    rig.catalog.always[SETTINGS] = 500
+    rig.run()
+    assert sum(rig.broker.stop.waited) == 300
+    assert rig.timeline == [("package", "failed"), "commit"]
+    assert rig.catalog.errors == ["catalog: http 500"]
+    assert rig.binaries.builds == 0 and rig.inbox.exists()
+
+
+@rigs(PACKAGES)
+def test_settings_the_catalog_refuses_are_not_no_settings(rig: Rig) -> None:
+    rig.catalog.always[SETTINGS] = 400
+    rig.run()
+    assert rig.broker.stop.waited == [] and rig.catalog.errors == ["catalog: http 400"]
+    assert rig.binaries.builds == 0 and rig.inbox.exists()
+
+
+@rigs(PACKAGES)
+def test_a_catalog_without_settings_gets_the_defaults_and_a_log_line(rig: Rig) -> None:
+    rig.catalog.always[SETTINGS] = 404
+    logs = rig.run()
+    rig.ended_well()
+    assert _languages(logs) == [(None, 1)]
+    assert [e["log_level"] for e in logs if e["event"] == "settings.none"] == ["warning"]
+
+
 # ------------------------------------------------------------------- failures
 
 @rigs(PACKAGES)
@@ -693,6 +750,138 @@ def test_a_step_the_catalog_refuses_for_good_does_not_wait(
     rig.run()
     assert rig.broker.stop.waited == [] and rig.broker.committed == 1
     assert rig.takein or rig.inbox.exists()              # the step is not recorded
+
+
+# ------------------------------------------- what is our own fault never waits
+
+@rigs(PACKAGES)
+@pytest.mark.parametrize("value", [float("nan"), "\ud800"], ids=["nan", "surrogate"])
+def test_a_package_that_cannot_be_sent_fails_its_step(rig: Rig, value: object) -> None:
+    contract = rig.inbox / "renditions.json"
+    doc = json.loads(contract.read_text())
+    doc["source"]["frameRate"] = value
+    contract.write_text(json.dumps(doc))
+    rig.run()
+    assert rig.broker.stop.waited == [] and rig.catalog.posts == 0
+    assert rig.timeline == [("package", "failed"), "commit"]
+    assert rig.catalog.errors[0].startswith("worker bug: ")
+    assert rig.package_whole() and rig.inbox.exists()
+
+
+@rigs(PACKAGES)
+def test_a_failure_is_recorded_whatever_its_text_holds(rig: Rig) -> None:
+    # A file name that is no UTF-8 is a text with a lone surrogate.
+    def fails(_out: Path) -> None:
+        raise pk.PackageError("no such file: a\udcff.mkv")
+
+    rig.binaries.hooks.append(fails)
+    rig.run()
+    assert rig.broker.stop.waited == [] and rig.broker.committed == 1
+    assert rig.catalog.errors == ["no such file: a\\udcff.mkv"]
+
+
+@rigs(ITEMS)
+def test_an_event_no_call_can_name_ends_with_a_log_line(rig: Rig) -> None:
+    # Neither its record can be asked for nor its failure sent.
+    rig.broker.messages.insert(0, Message({**rig.event(), "itemId": "\ud800"}, 0))
+    rig.broker.messages[1]._offset = 1
+    logs = rig.run()
+    assert rig.broker.stop.waited == [] and rig.broker.committed == 2
+    [lost] = [e for e in logs if e["event"] == "packager.failure_unsendable"]
+    assert (lost["partition"], lost["offset"]) == (0, 0) and "surrogates" in lost["reason"]
+    assert rig.catalog.steps["package"] == "done" and rig.binaries.builds == 1
+
+
+# ------------------------------------------------- a failure that stays a 500
+
+@rigs(PACKAGES)
+def test_a_failure_that_stays_a_500_leaves_the_step_running(rig: Rig) -> None:
+    # The catalog takes that the step runs, and not that it failed: a step
+    # that runs and says nothing more is retried by the catalog.
+    (rig.inbox / "renditions.json").write_text('{"version": 9}')
+    rig.catalog.always[STEP] = 500
+    rig.broker.messages.append(Message(rig.event(eventId="e2"), 1))
+    logs = rig.run()
+    assert rig.catalog.steps["package"] == "in_progress"
+    assert rig.catalog.details == [
+        "failed, but the catalog did not record it (http 500): the packager's log says why"] * 2
+    assert sum(rig.broker.stop.waited) == 2 * 300
+    assert rig.broker.committed == 2 and rig.inbox.exists() and rig.binaries.builds == 0
+    said = events(logs, "failure_unrecorded")
+    assert [(e["partition"], e["offset"]) for e in said] == [(0, 0), (0, 1)]
+    assert said[0]["reason"] == "http 500"
+    assert said[0]["error"] == "transcoder handoff: renditions.json version 9 not supported"
+
+
+@rigs(PACKAGES)
+def test_a_failure_waits_while_the_catalog_records_nothing(rig: Rig) -> None:
+    # Every write is a 500, as with a full disk: not this title's fault.
+    (rig.inbox / "renditions.json").write_text('{"version": 9}')
+    rig.catalog.always.update({STEP: 500, "heartbeat": 500})
+
+    def back(waits: int) -> None:
+        assert rig.broker.committed == 0
+        if waits == 40:
+            rig.catalog.always.clear()
+
+    rig.broker.stop.on_wait = back
+    rig.run()
+    assert len(rig.broker.stop.waited) == 40
+    assert rig.timeline == [("package", "failed"), "commit"]
+    assert rig.catalog.errors == ["transcoder handoff: renditions.json version 9 not supported"]
+
+
+@rigs(PACKAGES)
+def test_the_failure_of_a_read_has_its_own_five_minutes(rig: Rig) -> None:
+    rig.catalog.always[RECORD] = 500
+    rig.catalog.answers[STEP] = [500] * 10
+    rig.run()
+    assert sum(rig.broker.stop.waited) == 2 * 300
+    assert rig.catalog.errors == ["catalog: http 500"] and rig.broker.committed == 1
+
+
+# ----------------------------------------- a finished run and the next request
+
+@pytest.mark.parametrize("handoff", ["none", "left there"])
+def test_a_staging_folder_left_behind_does_not_swallow_the_next_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handoff: str,
+) -> None:
+    # Done, but neither its staging folder nor its handoff could be removed,
+    # and the title is packaged again on request: from the same handoff, or
+    # from the original.
+    rig = Rig("item-v2", Share(tmp_path, monkeypatch), Binaries(monkeypatch), monkeypatch)
+    if handoff == "none":
+        library._remove(rig.inbox)
+        rig.catalog.steps["transcode"] = "not_applicable"
+    with monkeypatch.context() as m:
+        m.setattr(library, "_remove", lambda _path: False)
+        rig.run()
+    assert rig.catalog.steps["package"] == "done" and rig.binaries.builds == 1
+    assert rig.share.staging.exists()
+    rig.catalog.steps["package"] = "pending"
+    rig.broker.messages.append(Message(rig.event(eventId="e2"), 1))
+    rig.run()
+    assert rig.binaries.builds == 2 and rig.catalog.steps["package"] == "done"
+    assert rig.catalog.versions == {VERSION: "complete", NEXT_VERSION: "complete"}
+    assert not rig.inbox.exists()
+
+
+def test_a_sentinel_that_cannot_be_removed_is_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = Rig("item-v2", Share(tmp_path, monkeypatch), Binaries(monkeypatch), monkeypatch)
+    real = Path.unlink
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == rig.share.staging / pk.SENTINEL:
+            raise PermissionError(13, "Permission denied")
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    logs = rig.run()
+    assert rig.catalog.steps["package"] == "done" and rig.broker.committed == 1
+    assert [e["dir"] for e in logs if e["event"] == "packager.staging.sentinel_left"] == [
+        str(rig.share.staging)]
 
 
 # ---------------------------------------------- the handoff and the original
@@ -782,6 +971,58 @@ def test_a_version_of_an_earlier_encode_is_recorded_and_the_new_one_built(
     assert rig.binaries.builds == 2
     assert rig.timeline == ["package", "package", ("package", "done"), "commit"]
     assert all(rig.seen) and not rig.inbox.exists()
+
+
+def _no_note(rig: Rig, how: str) -> None:
+    """A run whose handoff nothing says, dead before its version was
+    recorded."""
+    rig.catalog.dies = (COMPLETE, "before")
+    with rig.monkeypatch.context() as m:
+        if how == "unreadable":
+            m.setattr(library, "handoff_id", lambda _inbox: library.UNREADABLE)
+        rig.dies()
+    if how == "gone":
+        library.remove_staging(rig.share.staging)
+
+
+def test_a_version_whose_note_cannot_say_its_handoff_goes_by_the_times(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = Rig("item-v2", Share(tmp_path, monkeypatch), Binaries(monkeypatch), monkeypatch)
+    _no_note(rig, "unreadable")
+    _encode_again(rig)
+    rig.run()
+    assert rig.catalog.versions == {VERSION: "complete", NEXT_VERSION: "complete"}
+    assert rig.binaries.builds == 2 and rig.catalog.steps["package"] == "done"
+    assert not rig.inbox.exists()                        # packaged, by the second
+
+
+@pytest.mark.parametrize("how", ["unreadable", "gone"])
+def test_a_handoff_nothing_says_was_packaged_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str,
+) -> None:
+    # It is no newer than the version, which does not prove it is the one the
+    # version was made from: it may have been written while that was built.
+    rig = Rig("item-v2", Share(tmp_path, monkeypatch), Binaries(monkeypatch), monkeypatch)
+    _no_note(rig, how)
+    logs = rig.run()
+    assert rig.binaries.builds == 1 and rig.catalog.steps["package"] == "done"
+    assert rig.inbox.exists()
+    assert [e["dir"] for e in logs if e["event"] == "packager.inbox.kept"] == [str(rig.inbox)]
+
+
+def test_two_handoffs_that_cannot_be_read_are_not_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The version is recorded, the step is not, and the item was encoded again.
+    rig = Rig("item-v2", Share(tmp_path, monkeypatch), Binaries(monkeypatch), monkeypatch)
+    monkeypatch.setattr(library, "handoff_id", lambda _inbox: library.UNREADABLE)
+    rig.catalog.dies = (STEP, "before")
+    rig.dies()
+    _encode_again(rig)
+    rig.run()
+    assert rig.catalog.versions == {VERSION: "complete", NEXT_VERSION: "complete"}
+    assert rig.binaries.builds == 2 and rig.inbox.exists()
 
 
 @rigs(PACKAGES)

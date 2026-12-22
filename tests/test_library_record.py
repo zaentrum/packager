@@ -16,6 +16,7 @@ from packager.katalog import (
     ClaimedItem,
     KatalogClient,
     LibraryRecordError,
+    Unavailable,
     Unrecorded,
     parse_extra_library,
     parse_item_library,
@@ -345,6 +346,47 @@ def test_a_step_is_written_to_its_own_path(step: str | None, path: str) -> None:
     else:
         client.upsert_step(ITEM, "done", details="v=hvc1", step=step)
     assert sent == [("PUT", path, {"status": "done", "details": "v=hvc1"})]
+
+
+def test_a_package_may_take_the_catalog_longer_than_any_other_call() -> None:
+    # It looks at every file of the package before it answers.
+    reads: dict[str, float] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        limits = request.extensions["timeout"]
+        reads[f"{request.method} {request.url.path}"] = limits["read"]
+        assert limits["connect"] == limits["write"] == limits["pool"] == 30.0
+        return httpx.Response(200, json={"steps": {}})
+
+    client = _client(handler)
+    client._http.timeout = KatalogClient(BASE, "", "", "")._http.timeout       # its own
+    client.packaging_complete(ITEM, {})
+    client.extra_packaging_complete(EXTRA, {})
+    client.get_steps(ITEM)
+    client.settings()
+    client.upsert_step(ITEM, "done")
+    assert reads == {
+        f"POST /api/items/{ITEM}/packaging-complete": 600.0,
+        f"POST /api/extras/{EXTRA}/packaging-complete": 600.0,
+        f"GET /api/analyze/items/{ITEM}/steps": 30.0,
+        "GET /api/settings": 30.0,
+        f"PUT /api/analyze/items/{ITEM}/steps/package": 30.0,
+    }
+
+
+@pytest.mark.parametrize("token", ["{}", '{"access_token": null}', "<html>",
+                                   '{"access_token": "t", "expires_in": "soon"}',
+                                   '{"access_token": "\\u00fc"}'])
+def test_a_token_that_cannot_be_used_is_an_outage(token: str) -> None:
+    client = KatalogClient(BASE, f"{BASE}/token", "worker", "not-a-secret")
+    client._http = httpx.Client(transport=httpx.MockTransport(
+        lambda _request: httpx.Response(200, text=token)))
+    with pytest.raises(Unavailable) as away:
+        client.get_item(ITEM)
+    assert away.value.limited is False
+    with pytest.raises(Unrecorded) as owed:
+        client.packaging_complete_v2(ITEM, {})
+    assert owed.value.limited is False
 
 
 def test_a_handover_without_an_answer() -> None:
