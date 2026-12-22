@@ -1033,6 +1033,34 @@ def test_two_handoffs_that_cannot_be_read_are_not_the_same(
     assert rig.binaries.builds == 2 and rig.inbox.exists()
 
 
+@rigs(["extra-v2"])
+@pytest.mark.parametrize("died", [False, True], ids=["recorded", "died"])
+def test_a_new_encode_of_an_extra_in_place_is_kept(rig: Rig, died: bool) -> None:
+    # The extra's folder is never written over, so the package in place is
+    # reported again. The new encode is not in it.
+    if died:
+        rig.catalog.dies = (COMPLETE, "before")
+        rig.dies()
+    else:
+        rig.run()
+        rig.catalog.state = "transcoded"
+        rig.broker.messages.append(Message(rig.event(eventId="e2"), 1))
+    _encode_again(rig)
+    new = {p.name: p.read_bytes() for p in rig.inbox.iterdir()}
+    logs = rig.run()
+    assert rig.binaries.builds == 1 and rig.catalog.state == "ready"
+    assert {p.name: p.read_bytes() for p in rig.inbox.iterdir()} == new
+    assert [e["dir"] for e in logs if e["event"] == "packager.inbox.kept"] == [str(rig.inbox)]
+
+
+@rigs(["extra-v2"])
+def test_the_same_handoff_of_an_extra_is_packaged_once_and_goes(rig: Rig) -> None:
+    rig.catalog.dies = (COMPLETE, "before")
+    rig.dies()
+    rig.run()
+    rig.ended_well()
+
+
 @rigs(PACKAGES)
 def test_a_handoff_that_cannot_be_told_is_kept(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(library, "handoff_id", lambda _inbox: library.UNREADABLE)

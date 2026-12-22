@@ -857,7 +857,8 @@ one step, so a reader sees all of it or nothing. A run:
 1. removes what an earlier run of the version left in its staging folder
    (an original in it goes back to its arrival first, below) and writes
    the sentinel `.packaging` (`{startedAt, pid, host}`, and for a version
-   `mode`, `sourceId` and `handoff`: what the run works from);
+   `mode`, `sourceId` and `handoff`: what the run works from; for an extra
+   `handoff`);
 2. builds the package in `version/`, as above (`hls/`, `subs/`,
    `trickplay/`);
 3. unless the source is recorded already, builds `source/`: the
@@ -1018,7 +1019,10 @@ the packager's probe of its file, and that file in `packagedFrom`, named
 as the library names an original; the folder keeps no original), the
 package (no
 trickplay), the chain over `extra.json` and the package, one rename. Their
-handover is `POST /api/extras/{id}/packaging-complete` with `layout: v2`.
+handover is `POST /api/extras/{id}/packaging-complete` with `layout: v2`. An
+extra in place already is reported again, also when it was encoded again
+since: its folder is never written over. The new handoff then stays in its
+inbox (`packager.inbox.kept`), as the package in place is not made from it.
 
 **Startup sweep.** Besides the package store, the sweep at startup walks
 `<WORK_ROOT>/staging/` only — never the library — and removes the entries

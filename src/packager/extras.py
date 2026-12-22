@@ -336,6 +336,7 @@ def _process_extra_library(
         client.upsert_extra_step(extra.id, "failed", error=f"source file missing: {effective_path}")
         return
 
+    handoff = handoffs[inbox] if inbox is not None else None
     settings = client.settings()
     language_whitelist, keep_original = _parse_settings(settings)
     client.upsert_extra_step(extra.id, "in_progress")
@@ -344,7 +345,7 @@ def _process_extra_library(
         placed = library.package_extra(
             extra, inputs, options=_with_settings(options, settings),
             language_whitelist=language_whitelist, keep_original_if_single=keep_original,
-            track_languages=_track_languages(extra))
+            track_languages=_track_languages(extra), handoff=handoff)
     except Exception as e:
         check(e, _built_in(extra))
         log.exception("packager.extra.failed", extra_id=extra.id, error=str(e)[:300])
@@ -354,9 +355,12 @@ def _process_extra_library(
 
     payload = library.extra_payload(extra.id, lib, placed, _source_block(inputs, extra.path))
     details = _details(placed.package, seconds, placed.stereo)
+    # An extra in place already may be of an earlier encode: the handoff goes
+    # only where the run that built it says it was made from this one.
+    packaged = library.packaged_handoff(lib.staging_dir, handoff)
 
     def finish(_handed: Handover) -> None:
-        library.finish(lib.staging_dir, inbox, handoffs[inbox] if inbox is not None else None)
+        library.finish(lib.staging_dir, inbox, packaged)
         log.info("packager.extra.done", extra_id=extra.id, kind=extra.kind, details=details,
                  package_id=placed.package.get("packageId"),
                  reported_again=placed.reported_again or None)

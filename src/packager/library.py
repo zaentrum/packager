@@ -226,12 +226,12 @@ def of_older_handoff(lib: ItemLibrary, inbox: Path | None, handoff: str | None) 
         return False
 
 
-def packaged_handoff(lib: ItemLibrary, handoff: str | None) -> str | None:
-    """`handoff` where the run that built the version in place says it is
-    the one it packaged; else UNREADABLE, which is never deleted
+def packaged_handoff(staging_dir: str, handoff: str | None) -> str | None:
+    """`handoff` where the run that built the version (or extra) in place,
+    in this staging folder, says it is the one it packaged; else UNREADABLE, which is never deleted
     (drop_handoff). The times (of_older_handoff) don't say that: one no
     newer than the version may still have been written while it was built."""
-    run = run_of(Path(lib.build.staging_dir))
+    run = run_of(Path(staging_dir))
     return handoff if run is not None and run["handoff"] == handoff else UNREADABLE
 
 
@@ -1246,14 +1246,15 @@ def _taken_in_there(item: ClaimedItem) -> Placed:
 def package_extra(
     extra: ClaimedExtra, inputs: PackageInputs, *, options: PackageOptions,
     language_whitelist: list[str] | None = None, keep_original_if_single: bool = True,
-    track_languages: list[dict[str, Any]] | None = None,
+    track_languages: list[dict[str, Any]] | None = None, handoff: str | None = None,
 ) -> Placed:
     """Package an extra whose worker record carries a library block into
     its title's extras/<extraId>/ (contract section 6), as a version is:
     built in <stagingDir>/extra/ — extra.json, the package, the chain —
     and renamed into place in one step. It keeps no original: extra.json
     names the file it was made from in packagedFrom. A folder there already
-    and whole is reported again; one that isn't fails the run."""
+    and whole is reported again; one that isn't fails the run. `handoff` is
+    the inputs' handoff_id, which the staging folder keeps (run_of)."""
     lib = _extra_library(extra)
     xdir, staging = Path(lib.extra_dir), Path(lib.staging_dir)
     if os.path.lexists(xdir):
@@ -1262,7 +1263,7 @@ def package_extra(
     named = lib.original or {}
     fixity = _check_original(original, named.get("sizeBytes"), named.get("qh1"),
                              "the extra's file")
-    open_staging(staging)
+    open_staging(staging, {"handoff": handoff})
     try:
         xstage = staging / "extra"
         xstage.mkdir()
@@ -1343,7 +1344,8 @@ def finish(staging_dir: str, inbox: Path | None = None, handoff: str | None = No
     folder that can't be removed it would pass the next run asked for, of
     the same handoff or of none, for this one (recorded_run), and nothing
     would be packaged."""
-    drop_handoff(inbox, handoff, named=run_of(Path(staging_dir)) is not None)
+    # An extra's note has no mode: its next start only acks, and ends nothing.
+    drop_handoff(inbox, handoff, named="mode" in (run_of(Path(staging_dir)) or {}))
     sentinel = Path(staging_dir) / SENTINEL
     try:
         sentinel.unlink(missing_ok=True)

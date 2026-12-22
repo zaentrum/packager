@@ -769,7 +769,7 @@ def _process_library(
     details = _details(placed.package, seconds, placed.stereo)
     # Only one that was there already can be: this run's own is of this handoff.
     older = placed.reported_again and library.of_older_handoff(lib, inbox, handoff)
-    packaged = library.packaged_handoff(lib, handoff)
+    packaged = library.packaged_handoff(lib.build.staging_dir, handoff)
 
     def finish(handed: Handover) -> None:
         library.finish(lib.build.staging_dir, inbox, packaged)
