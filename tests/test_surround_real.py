@@ -151,6 +151,7 @@ def test_a_film_in_four_languages_keeps_a_5_1_per_surround_language(
     tmp_path: Path, monkeypatch, films,
 ) -> None:
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     manifest = pk.package_item(
         ITEM, str(films["multi"]), "movie", title="multi", language_whitelist=["en", "de", "es"],
         options=pk.PackageOptions(surround_codec="eac3", preferred_languages=("en",)))
@@ -199,6 +200,7 @@ def test_a_film_in_four_languages_keeps_a_5_1_per_surround_language(
 
 def test_a_stereo_film_gets_no_companion(tmp_path: Path, monkeypatch, films) -> None:
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     manifest = pk.package_item(ITEM, str(films["stereo"]), "movie", title="stereo",
                                options=pk.PackageOptions(surround_codec="eac3"))
     root = tmp_path / "packages" / "movies" / ITEM[:2] / ITEM
@@ -214,6 +216,7 @@ def test_a_track_the_language_settings_hide_gets_no_companion(
     # Spanish is not in the whitelist: its E-AC-3 5.1 is packaged as its
     # stereo rendition alone, hidden.
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     manifest = pk.package_item(
         ITEM, str(films["multi"]), "movie", title="multi", language_whitelist=["en", "de", "fr"],
         options=pk.PackageOptions(surround_codec="eac3", preferred_languages=("en",)))
@@ -237,6 +240,7 @@ def test_the_default_track_keeps_its_companion_though_no_track_is_shown(
     # the default one (English, preferred) plays all the same, and keeps
     # its 5.1, hidden as its stereo rendition is. No other track has one.
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     manifest = pk.package_item(
         ITEM, str(films["multi"]), "movie", title="multi", language_whitelist=["it"],
         options=pk.PackageOptions(surround_codec="eac3", preferred_languages=("en",)))

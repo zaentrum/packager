@@ -128,6 +128,7 @@ def _package(tmp_path: Path, monkeypatch, src: Path, inbox: Path | None, *,
     """Package src (with the handoff in inbox); `item` holds what the
     worker passes from the item record and the settings."""
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     inputs = resolve_inputs(inbox, str(src)) if inbox else None
     manifest = pk.package_item(
         ITEM, str(src), "movie", title="clip", inputs=inputs,
@@ -521,6 +522,7 @@ def test_worker_consumes_the_handoff(tmp_path: Path, monkeypatch, handoff) -> No
     work = tmp_path / "inbox-copy" / ITEM
     shutil.copytree(inbox, work)
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     monkeypatch.setattr(worker, "_INBOX_ROOT", work.parent)
 
     class Client:
@@ -915,6 +917,7 @@ def test_an_extras_language_names_its_sound(
     # says English. Its sound is English in the manifest and the master.
     trailer, extra_inbox = extra_handoff
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     work = tmp_path / "packages" / "_inbox"
     shutil.copytree(extra_inbox, work / extra_inbox.name)
     monkeypatch.setattr(extras, "_INBOX_ROOT", work)
@@ -943,6 +946,7 @@ def test_an_extra_the_transcoder_left_as_it_was_is_packaged_from_its_file(
         "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
         "-metadata:s:a:0", "language=eng", str(teaser))
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     monkeypatch.setattr(extras, "_INBOX_ROOT", tmp_path / "packages" / "_inbox")
     catalog = _ExtrasCatalog(ClaimedExtra(
         id=EXTRA, parent_id=ITEM, kind="teaser", title="Teaser", path=str(teaser),

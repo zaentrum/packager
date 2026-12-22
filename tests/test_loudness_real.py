@@ -278,6 +278,7 @@ def test_a_lifted_rendition_is_packaged_on_the_segments_it_had(
     roots, stereo = {}, {}
     for label, target in (("before", None), ("after", -20.0)):
         monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / label)
+        (tmp_path / label).mkdir(exist_ok=True)          # the store is there
         stereo[label] = pk.StereoLoudness()
         manifest = pk.package_item(ITEM, str(film), "movie", title="clip", trickplay=False,
                                    options=pk.PackageOptions(stereo_loudness=target),
@@ -460,6 +461,7 @@ def test_the_default_track_is_lifted_though_no_client_is_offered_it(tmp_path: Pa
         "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "copy",
         "-metadata:s:a:0", "language=fre", "-metadata:s:a:1", "language=ita", str(film))
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     stereo = pk.StereoLoudness()
     manifest = pk.package_item(ITEM, str(film), "movie", title="clip", trickplay=False,
                                language_whitelist=["en", "de"], keep_original_if_single=True,

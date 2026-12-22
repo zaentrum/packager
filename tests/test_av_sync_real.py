@@ -92,6 +92,7 @@ def _package(src: Path, tmp_path: Path, monkeypatch, contract: bool) -> Path:
     original's own stream, its timestampOffset the file's start as the
     transcoder writes it)."""
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     inputs = None
     if contract:
         inbox = tmp_path / "_inbox" / ITEM

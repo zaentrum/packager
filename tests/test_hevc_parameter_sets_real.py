@@ -117,6 +117,7 @@ def _in_band(path: Path) -> dict[int, int]:
 
 def _package(tmp_path: Path, monkeypatch, src: Path) -> tuple[dict, Path, list[list[str]]]:
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     real = pk._run_ffmpeg_capturing
     calls: list[list[str]] = []
 

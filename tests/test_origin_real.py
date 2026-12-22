@@ -101,6 +101,7 @@ def test_a_package_made_as_is_starts_its_video_at_0(tmp_path: Path, monkeypatch,
     assert starts["file"] < starts["video"] if container == "ts" else (
         starts["file"] <= starts["video"])
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     manifest = pk.package_item(ITEM, str(src), "movie", title="clip", trickplay=False,
                                options=pk.PackageOptions(hls_subtitles=True, surround_codec="off",
                                                          stereo_loudness=None))
@@ -313,6 +314,7 @@ def test_no_subtitle_event_is_before_0(early: Path, tmp_path: Path, timeline: st
 @pytest.mark.parametrize("early", ["mkv"], indirect=True)  # its cues are the Matroska clip's
 def test_a_cue_kept_from_0_is_packaged_from_0(early: Path, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     pk.package_item(ITEM, str(early), "movie", title="clip", trickplay=False,
                     options=pk.PackageOptions(hls_subtitles=True, surround_codec="off",
                                               stereo_loudness=None))

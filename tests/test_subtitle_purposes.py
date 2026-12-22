@@ -121,6 +121,7 @@ def _packaged(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raw: dict,
     from it, v0 the file `v0` is the probe of (the original itself when
     None)."""
     probe = _probe(v0 or raw)
+    tmp_path.mkdir(exist_ok=True)           # a run's staging folder is there
     return _record(raw, probe, _entries(monkeypatch, tmp_path / "subs", probe))
 
 

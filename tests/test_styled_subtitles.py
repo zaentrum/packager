@@ -295,6 +295,7 @@ def test_the_package_stores_manifest_says_the_same(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clip: Path,
 ) -> None:
     monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir(exist_ok=True)         # the store is there
     monkeypatch.setattr(pk, "_run_shaka_packager", _shaka)
     manifest = pk.package_item(
         ITEM, str(clip), "movie", subtitle_files=[
