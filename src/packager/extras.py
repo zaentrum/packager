@@ -65,8 +65,15 @@ import structlog
 from . import library
 from .events import build_consumer, is_retry, parse_envelope, parse_extra_id
 from .katalog import ClaimedExtra, KatalogClient
-from .packager import PACKAGES_ROOT, PackageOptions, StereoLoudness, iso639_2, package_item
-from .renditions import ContractError, resolve_inputs
+from .packager import (
+    PACKAGES_ROOT,
+    PackageOptions,
+    StereoLoudness,
+    iso639_2,
+    needs_encode,
+    package_item,
+)
+from .renditions import PACKAGE_EXTRA, ContractError, resolve_inputs
 from .worker import _details, _parse_settings, _source_block, _with_settings
 
 log = structlog.get_logger(__name__)
@@ -148,7 +155,7 @@ def _process_extra(
 
     inbox = extra_inbox_dir(extra.id)
     try:
-        inputs = resolve_inputs(inbox, extra.path)
+        inputs = resolve_inputs(inbox, extra.path, PACKAGE_EXTRA)
     except ContractError as e:
         log.warning("packager.extra.bad_handoff", extra_id=extra.id, error=str(e))
         client.upsert_extra_step(extra.id, "failed", error=f"transcoder handoff: {e}"[:500])
@@ -255,10 +262,21 @@ def _process_extra_library(
         client.upsert_extra_step(extra.id, "failed", error="the extra's record has no path")
         return
     try:
-        inputs, inbox = library.handoff(lib.inbox_dir, extra_inbox_dir(extra.id), extra.path)
+        inputs, inbox = library.handoff(lib.inbox_dir, extra_inbox_dir(extra.id), extra.path,
+                                        PACKAGE_EXTRA)
     except ContractError as e:
         log.warning("packager.extra.bad_handoff", extra_id=extra.id, error=str(e))
         client.upsert_extra_step(extra.id, "failed", error=f"transcoder handoff: {e}"[:500])
+        return
+    # A stale handoff was passed over: the extra's own file goes into the
+    # package only if it needs no renditions of its own.
+    if inputs.passed_over and os.path.exists(extra.path) \
+            and (why := needs_encode(Path(extra.path))):
+        msg = (f"transcoder handoff: {inputs.passed_over}, and this file needs an encode of its "
+               f"own ({why}): {PACKAGE_EXTRA} (the old handoff is in "
+               f"{extra_inbox_dir(extra.id)})")
+        log.warning("packager.extra.needs_encode", extra_id=extra.id, why=why)
+        client.upsert_extra_step(extra.id, "failed", error=msg[:500])
         return
     effective_path = str(inputs.primary.path)
     log.info("packager.extra.start", extra_id=extra.id, kind=extra.kind, title=extra.title,

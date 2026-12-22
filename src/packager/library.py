@@ -65,7 +65,7 @@ import socket
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -98,7 +98,14 @@ from .packager import (
     _verify_staged,
     build_package,
 )
-from .renditions import CONTRACT_FILE, PREPARED_FILE, PackageInputs, resolve_inputs
+from .renditions import (
+    CONTRACT_FILE,
+    PREPARED_FILE,
+    REENCODE,
+    OtherFileError,
+    PackageInputs,
+    resolve_inputs,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -1268,15 +1275,26 @@ def has_handoff(inbox: Path) -> bool:
     return (inbox / CONTRACT_FILE).is_file() or (inbox / PREPARED_FILE).is_file()
 
 
-def handoff(inbox_dir: str, legacy_inbox: Path, original: str) -> tuple[PackageInputs, Path | None]:
+def handoff(inbox_dir: str, legacy_inbox: Path, original: str,
+            remedy: str = REENCODE) -> tuple[PackageInputs, Path | None]:
     """The inputs of a v2 run and the inbox they came from: the
     transcoder's handoff in the record's inbox; else one it left in the
     package store's inbox (legacy_inbox) for a transcode that finished
     before the layout switched; else the original (None). Raises
-    renditions.ContractError for a handoff that can't be read."""
-    for inbox in (Path(inbox_dir), legacy_inbox):
-        if has_handoff(inbox):
-            if inbox == legacy_inbox:
-                log.info("packager.library.legacy_handoff", inbox=str(inbox))
-            return resolve_inputs(inbox, original), inbox
-    return resolve_inputs(Path(inbox_dir), original), None
+    renditions.ContractError for a handoff that can't be used.
+
+    One in legacy_inbox made from another file is passed over, as if there
+    were none (the inputs say so: passed_over): the transcoder clears the
+    record's inbox only, so refused it would be refused for ever."""
+    record = Path(inbox_dir)
+    if has_handoff(record):
+        return resolve_inputs(record, original, remedy), record
+    if not has_handoff(legacy_inbox):
+        return resolve_inputs(record, original), None
+    log.info("packager.library.legacy_handoff", inbox=str(legacy_inbox))
+    try:
+        return resolve_inputs(legacy_inbox, original, remedy), legacy_inbox
+    except OtherFileError as e:
+        log.warning("packager.library.legacy_handoff_passed_over", inbox=str(legacy_inbox),
+                    why=e.differs)
+        return replace(resolve_inputs(record, original), passed_over=e.differs), None

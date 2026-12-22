@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -653,9 +654,57 @@ def test_a_handoff_of_another_file_than_the_titles_is_refused(
     catalog = Catalog(steps={"transcode": "done"})
     run(share.record(), catalog)
     assert catalog.statuses == ["failed"]
-    assert catalog.error.startswith("transcoder handoff: made from another file than ")
+    refused = ("transcoder handoff: made from another file than Sintel (2010).mkv (204800 "
+               "bytes, the file now 230400): re-encode it")
+    assert catalog.error == {
+        "records": refused,
+        # The package store's is passed over, and the transcode step says there
+        # was a handoff.
+        "package-store": f"{refused} (the transcode step is done, and the only handoff is the "
+                         f"old one in {folder})"[:500],
+    }[inbox]
     assert binaries.builds == 0 and not catalog.handovers
     assert not share.item_dir.exists() and (folder / "renditions.json").exists()
+
+
+@pytest.mark.parametrize("transcode", ["not_applicable", "skipped", None])
+def test_a_stale_handoff_in_the_package_store_is_passed_over(
+    binaries: Binaries, share: Share, transcode: str | None,
+) -> None:
+    # The layout switched, and the title got a file that needs no encode: the
+    # transcoder writes no handoff, and nothing clears the old one.
+    legacy = share.legacy_inbox / ITEM
+    _handoff(legacy, _made_from(share.original))
+    share.original.write_bytes(bytes(range(256)) * 900)
+    catalog = Catalog(steps={"transcode": transcode} if transcode else {})
+    run(share.record(), catalog)
+    assert catalog.statuses == ["in_progress", "done"]
+    assert [v["id"] for v in catalog.handovers[0]["package"]["renditions"]["video"]] == ["v0"]
+    assert (legacy / "renditions.json").exists()
+
+
+@pytest.mark.parametrize("layout", ["records", "package-store"])
+def test_a_file_written_over_while_it_is_packaged_does_not_end_done(
+    binaries: Binaries, share: Share, monkeypatch: pytest.MonkeyPatch, layout: str,
+) -> None:
+    record = share.record()
+    catalog = Catalog(steps={"transcode": "done"})
+    inbox = share.inbox
+    if layout == "package-store":
+        monkeypatch.setattr(pk, "PACKAGES_ROOT", share.lib / "packages")
+        del record["library"]
+        catalog.packaging_complete = lambda *_a: pytest.fail("handed over")  # type: ignore
+        inbox = share.legacy_inbox / ITEM
+    _handoff(inbox, _made_from(share.original))
+    binaries.hooks.append(lambda _out: share.original.write_bytes(bytes(range(256)) * 900))
+    run(record, catalog)
+    assert catalog.statuses == ["in_progress", "failed"]
+    assert catalog.error.startswith("made from another file than Sintel (2010).mkv (204800 bytes")
+    assert catalog.error.endswith(": re-encode it")
+    assert not catalog.handovers and (inbox / "renditions.json").exists()
+    assert not share.version_dir.exists() and not share.staging.exists()
+    assert not (share.lib / "packages" / "movies" / "f0" / ITEM / pk.MANIFEST_FILE).exists()
+    assert share.original.exists()
 
 
 def test_a_handoff_of_the_titles_own_file_goes_into_the_record(
@@ -885,19 +934,73 @@ def test_an_extras_file_that_changed(binaries: Binaries, share: Share) -> None:
     assert not x.extra_dir.exists()
 
 
-@pytest.mark.parametrize("inbox", ["records", "package-store"])
-def test_an_extras_handoff_of_another_file_is_refused(
-    binaries: Binaries, share: Share, inbox: str,
-) -> None:
+DIFFERS = "made from another file than trailer.mov (102400 bytes, the file now 128000)"
+
+
+def _stale_extra(share: Share, inbox: str) -> tuple[ExtraShare, Path]:
+    """An extra with another file by now, and a handoff of its old one."""
     x = ExtraShare(share)
     folder = x.inbox if inbox == "records" else share.legacy_inbox / f"extra-{EXTRA}"
     _handoff(folder, _made_from(x.file))
     x.file.write_bytes(bytes(range(256)) * 500)
+    return x, folder
+
+
+def test_an_extras_handoff_of_another_file_is_refused(binaries: Binaries, share: Share) -> None:
+    x, _folder = _stale_extra(share, "records")
     catalog = Catalog()
     run_extra(x.record(), catalog)                 # the record names the new file
     assert catalog.statuses == ["failed"]
-    assert catalog.error.startswith("transcoder handoff: made from another file than trailer.mov")
+    assert catalog.error == (f"transcoder handoff: {DIFFERS}: package the extra again "
+                             f"(packageExtra)")
     assert binaries.builds == 0 and not x.extra_dir.exists()
+
+
+def test_an_extras_stale_handoff_in_the_package_store_is_passed_over(
+    binaries: Binaries, share: Share,
+) -> None:
+    # The new file is one a package takes as it is.
+    x, legacy = _stale_extra(share, "package-store")
+    catalog = Catalog()
+    run_extra(x.record(), catalog)
+    assert catalog.statuses == ["in_progress", "done"]
+    assert [v["id"] for v in catalog.handovers[0]["package"]["renditions"]["video"]] == ["v0"]
+    assert (legacy / "renditions.json").exists()
+
+
+@pytest.mark.parametrize(("codec", "bit_rate", "why"), [
+    ("h264", None, "video codec h264"),
+    ("hevc", 12_000_000, "12.0 Mbit/s of video, above 8"),
+], ids=["codec", "bit-rate"])
+def test_an_extra_that_needs_an_encode_is_not_packaged_over_a_stale_handoff(
+    binaries: Binaries, share: Share, monkeypatch: pytest.MonkeyPatch, codec: str,
+    bit_rate: int | None, why: str,
+) -> None:
+    binaries.codec = codec
+    probe = pk._ffprobe
+    monkeypatch.setattr(pk, "_ffprobe", lambda path: replace(probe(path), bit_rate=bit_rate))
+    x, legacy = _stale_extra(share, "package-store")
+    catalog = Catalog()
+    run_extra(x.record(), catalog)
+    assert catalog.statuses == ["failed"]
+    assert catalog.error == (
+        f"transcoder handoff: {DIFFERS}, and this file needs an encode of its own ({why}): "
+        f"package the extra again (packageExtra) (the old handoff is in {legacy})")[:500]
+    assert binaries.builds == 0 and not x.extra_dir.exists()
+
+
+def test_an_extras_file_written_over_while_it_is_packaged_does_not_end_done(
+    binaries: Binaries, share: Share,
+) -> None:
+    x = ExtraShare(share)
+    _handoff(x.inbox, _made_from(x.file))
+    record = x.record()
+    binaries.hooks.append(lambda _out: x.file.write_bytes(bytes(range(256)) * 500))
+    catalog = Catalog()
+    run_extra(record, catalog)
+    assert catalog.statuses == ["in_progress", "failed"]
+    assert catalog.error == f"{DIFFERS}: package the extra again (packageExtra)"
+    assert not catalog.handovers and not x.extra_dir.exists() and not x.staging.exists()
 
 
 def test_an_extras_handoff_left_in_the_package_store(binaries: Binaries, share: Share) -> None:

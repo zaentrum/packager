@@ -82,7 +82,13 @@ import structlog
 from . import hdr10, hls, regions
 from . import libv2_records as rec
 from .fonts import font_format, font_names
-from .renditions import PackageInputs, VideoInput
+from .renditions import (
+    PACKAGE_EXTRA,
+    REENCODE,
+    PackageInputs,
+    VideoInput,
+    check_made_from,
+)
 
 log = structlog.get_logger("packager")
 
@@ -884,6 +890,10 @@ def build_package(
         if clash:
             raise PackageError(f"manifest_extra would replace {', '.join(clash)}")
         manifest.update(manifest_extra)
+    # The handoff's file, compared once more: one written over while this ran
+    # fails the run before anything is put in place or handed over.
+    check_made_from(inputs.contract.get("source"), Path(source_path),
+                    PACKAGE_EXTRA if item_type == "extra" else REENCODE)
     return Built(manifest, probe, from_files, stereo)
 
 
@@ -1231,6 +1241,38 @@ def probe_source(path: Path) -> dict[str, Any]:
     if probe.bit_rate:
         out["bitRate"] = probe.bit_rate
     return out
+
+
+# The transcoder's default caps for a movie or an extra (its README, "Caps"):
+# the video bit rate up to 1080 lines and of a 4K picture, and the file size.
+# A file above one is encoded, not played as it is.
+_CAP_BPS_1080, _CAP_BPS_4K = 8_000_000, 14_000_000
+_CAP_BYTES = 15 * 1024 ** 3
+
+
+def needs_encode(path: Path) -> str | None:
+    """Why this file cannot go into a library package as it is, as far as the
+    file itself says: a codec such a package does not take, or above a default
+    cap. None when it can. A file that cannot be probed cannot."""
+    try:
+        probe = _ffprobe(path)
+        size = path.stat().st_size
+    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+        return f"it can't be probed: {e}"
+    codec = str(probe.video.get("codec_name") or "unknown").lower()
+    if codec != "hevc":
+        return f"video codec {codec}"
+    width, height = int(probe.video.get("width") or 0), int(probe.video.get("height") or 0)
+    cap = _CAP_BPS_4K if height >= 2000 or width >= 3200 else _CAP_BPS_1080
+    # The video's own rate where the stream says it, else the file's less what
+    # its audio streams say.
+    rate = int(probe.video.get("bit_rate") or 0) or max(0, (probe.bit_rate or 0) - sum(
+        int(a.get("bit_rate") or 0) for a in probe.audio))
+    if rate > cap:
+        return f"{rate / 1_000_000:.1f} Mbit/s of video, above {cap // 1_000_000}"
+    if size > _CAP_BYTES:
+        return f"{size} bytes, above 15 GiB"
+    return None
 
 
 # ISO 639-2 (bibliographic + terminology) -> 639-1 for the languages a

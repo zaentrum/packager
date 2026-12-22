@@ -15,7 +15,8 @@ Three shapes, newest first:
 renditions.json names the file it was made from by its size and quick hash
 (`source.sizeBytes`, `source.qh1`). One made from another file than the
 title's is refused: its encodes are of the old file, and a `"file": null`
-rung is read from the new one.
+rung is read from the new one. (One exception, in library.handoff: on the v2
+layout, one left in the package store's inbox is passed over.)
 
 See the transcoder's README "Rendition contract" for the full schema.
 """
@@ -40,11 +41,25 @@ SUPPORTED_VERSIONS = {1}
 # The keys of the `source` block that name the file the handoff was made from.
 MADE_FROM_KEYS = ("sizeBytes", "qh1")
 
+# What gets a title's handoff made again: an item's, and an extra's, which has
+# no re-encode.
+REENCODE = "re-encode it"
+PACKAGE_EXTRA = "package the extra again (packageExtra)"
+
 
 class ContractError(RuntimeError):
     """renditions.json exists but can't be used (bad JSON, unknown
     version, v0 missing, made from another file). The package step fails
     with this message."""
+
+
+class OtherFileError(ContractError):
+    """renditions.json was made from another file than the title's. `differs`
+    says how, without what to do about it."""
+
+    def __init__(self, differs: str, remedy: str) -> None:
+        super().__init__(f"{differs}: {remedy}")
+        self.differs = differs
 
 
 @dataclass(frozen=True)
@@ -73,6 +88,9 @@ class PackageInputs:
     segment_seconds: int | None = None
     timestamp_offset: float = 0.0
     contract: dict[str, Any] = field(default_factory=dict)
+    # How the file of a handoff that was passed over differs (OtherFileError);
+    # "" when none was.
+    passed_over: str = ""
 
     @property
     def primary(self) -> VideoInput:
@@ -80,10 +98,10 @@ class PackageInputs:
         return self.video[0]
 
 
-def resolve_inputs(inbox: Path, original: str) -> PackageInputs:
+def resolve_inputs(inbox: Path, original: str, remedy: str = REENCODE) -> PackageInputs:
     contract_path = inbox / CONTRACT_FILE
     if contract_path.exists():
-        return _from_contract(contract_path, inbox, Path(original))
+        return _from_contract(contract_path, inbox, Path(original), remedy)
     prepared = inbox / PREPARED_FILE
     if prepared.exists():
         return PackageInputs(video=[VideoInput("v0", prepared, encoder="transcoder")],
@@ -91,9 +109,10 @@ def resolve_inputs(inbox: Path, original: str) -> PackageInputs:
     return PackageInputs(video=[VideoInput("v0", Path(original))], kind="original")
 
 
-def _check_made_from(source: object, original: Path) -> None:
+def check_made_from(source: object, original: Path, remedy: str = REENCODE) -> None:
     """Raise ContractError unless `original`, the title's file, is the one
-    the handoff's `source` block names. A block that names none (an older
+    the handoff's `source` block names: OtherFileError where it is another,
+    ContractError where it can't be read. A block that names none (an older
     transcoder) says nothing, and passes."""
     named = source if isinstance(source, dict) else {}
     size, quick = (named.get(key) for key in MADE_FROM_KEYS)
@@ -111,10 +130,10 @@ def _check_made_from(source: object, original: Path) -> None:
         raise ContractError(f"source file missing: {original}") from e
     except OSError as e:
         raise ContractError(f"source file unreadable: {original}: {e.strerror}") from e
-    raise ContractError(f"made from another file than {original.name} ({differs}): re-encode it")
+    raise OtherFileError(f"made from another file than {original.name} ({differs})", remedy)
 
 
-def _from_contract(path: Path, inbox: Path, original: Path) -> PackageInputs:
+def _from_contract(path: Path, inbox: Path, original: Path, remedy: str) -> PackageInputs:
     try:
         contract = json.loads(path.read_text())
     except (OSError, ValueError) as e:
@@ -125,7 +144,7 @@ def _from_contract(path: Path, inbox: Path, original: Path) -> PackageInputs:
     rungs = contract.get("video") or []
     if not rungs:
         raise ContractError(f"{CONTRACT_FILE} lists no video renditions")
-    _check_made_from(contract.get("source"), original)
+    check_made_from(contract.get("source"), original, remedy)
 
     offset = float(contract.get("timestampOffset") or 0.0)
     inputs: list[VideoInput] = []

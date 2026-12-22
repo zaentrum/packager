@@ -7,6 +7,7 @@ the two. A handoff that names neither is packaged as before."""
 from __future__ import annotations
 
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import httpx
 import pytest
 
 from packager import extras, worker
+from packager import packager as pk
 from packager.katalog import KatalogClient
 from packager.libv2_records import qh1
 from packager.renditions import ContractError, resolve_inputs
@@ -224,8 +226,9 @@ def _replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> tup
     return new, inbox
 
 
-REFUSED = ("transcoder handoff: made from another file than clip.mkv (200000 bytes, the file "
-           "now 210000): re-encode it")
+DIFFERS = "made from another file than clip.mkv (200000 bytes, the file now 210000)"
+REFUSED = f"transcoder handoff: {DIFFERS}: re-encode it"
+EXTRA_REFUSED = f"transcoder handoff: {DIFFERS}: package the extra again (packageExtra)"
 
 
 def test_an_item_with_a_handoff_of_its_old_file_fails_the_step_and_is_acked(
@@ -256,6 +259,48 @@ def test_an_extra_with_a_handoff_of_its_old_file_fails_the_step_and_is_acked(
         {path: {"id": EXTRA, "type": "extra", "parentId": PARENT, "kind": "trailer",
                 "title": "Trailer", "language": "en", "path": str(new), "state": "transcoded",
                 "removedAt": None}})
-    assert writes == [("PUT", f"{path}/steps/package", {"status": "failed", "error": REFUSED})]
+    assert writes == [("PUT", f"{path}/steps/package", {"status": "failed",
+                                                        "error": EXTRA_REFUSED})]
     assert committed == [0]
     assert (inbox / "renditions.json").exists()
+
+
+# ------------------------------------------------- what needs an encode
+
+@pytest.mark.parametrize(("video", "audio", "overall", "size", "why"), [
+    ({"codec_name": "hevc"}, [], None, 1000, None),
+    ({"codec_name": "h264"}, [], None, 1000, "video codec h264"),
+    ({"codec_name": "hevc", "bit_rate": "8000000"}, [], 9_000_000, 1000, None),
+    ({"codec_name": "hevc", "bit_rate": "8100000"}, [], None, 1000,
+     "8.1 Mbit/s of video, above 8"),
+    # The video's rate where only the file says one: less the audio's.
+    ({"codec_name": "hevc"}, [{"bit_rate": "640000"}], 8_400_000, 1000, None),
+    ({"codec_name": "hevc"}, [{}], 8_400_000, 1000, "8.4 Mbit/s of video, above 8"),
+    # A 4K picture has the higher cap.
+    ({"codec_name": "hevc", "width": 3840, "height": 1600}, [], 13_000_000, 1000, None),
+    ({"codec_name": "hevc", "width": 1920, "height": 2160}, [], 15_000_000, 1000,
+     "15.0 Mbit/s of video, above 14"),
+    ({"codec_name": "hevc"}, [], None, 15 * 1024 ** 3, None),
+    ({"codec_name": "hevc"}, [], None, 15 * 1024 ** 3 + 1, "16106127361 bytes, above 15 GiB"),
+], ids=["hevc", "codec", "at-the-cap", "above", "less-audio", "audio-unknown", "4k",
+        "4k-above", "at-the-size", "above-the-size"])
+def test_why_a_file_needs_an_encode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, video: dict, audio: list,
+    overall: int | None, size: int, why: str | None,
+) -> None:
+    (tmp_path / "clip.mkv").touch()
+    os.truncate(tmp_path / "clip.mkv", size)     # sparse: nothing is written
+    monkeypatch.setattr(pk, "_ffprobe", lambda _path: pk._Probe(
+        container="matroska", duration_ms=33_000, video=video, audio=audio, subtitles=[],
+        bit_rate=overall))
+    assert pk.needs_encode(tmp_path / "clip.mkv") == why
+
+
+def test_a_file_that_cannot_be_probed_is_not_taken_for_fine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fails(_path: Path) -> None:
+        raise OSError("no ffprobe")
+
+    monkeypatch.setattr(pk, "_ffprobe", fails)
+    assert pk.needs_encode(tmp_path / "clip.mkv") == "it can't be probed: no ffprobe"

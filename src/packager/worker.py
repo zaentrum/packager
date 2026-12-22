@@ -68,7 +68,13 @@ from . import library
 from .events import build_consumer, is_retry, is_takein, parse_envelope, parse_item_id
 from .katalog import TAKEIN, ClaimedItem, KatalogClient
 from .packager import PACKAGES_ROOT, PackageOptions, StereoLoudness, package_item, probe_source
-from .renditions import MADE_FROM_KEYS, ContractError, PackageInputs, resolve_inputs
+from .renditions import (
+    MADE_FROM_KEYS,
+    REENCODE,
+    ContractError,
+    PackageInputs,
+    resolve_inputs,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -385,6 +391,10 @@ def _process_library(
         # package of another encode than the one the step reported.
         msg = (f"the transcode step is done, but its handoff is in neither {lib.inbox_dir} nor "
                f"{legacy_inbox}: transcode the item again")
+        if inputs.passed_over:
+            # What to do comes before the folder: the step keeps 500 characters.
+            msg = (f"transcoder handoff: {inputs.passed_over}: {REENCODE} (the transcode step is "
+                   f"done, and the only handoff is the old one in {legacy_inbox})")
         log.warning("packager.item.handoff_missing", item_id=item.id)
         client.upsert_step(item.id, "failed", error=msg[:500])
         return

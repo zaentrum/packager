@@ -67,13 +67,25 @@ transcoder read by its size and quick hash (`source.sizeBytes`,
 big-endian uint64). The packager compares them with the file the title has
 now, on both layouts, for items and extras. A handoff made from another
 file fails the `package` step before anything runs (`transcoder handoff:
-made from another file than … : re-encode it`), and the event is acked. A
-handoff that names neither (an older transcoder, `prepared.mkv` alone) is
-packaged as before. The catalog does not get the two keys. An item gets a
-new handoff by its `re-encode` action, which resets `transcode` and
-`package`; `retry` of `transcode` does nothing once it is `done`, and the
-catalog's retries of `package` meet the same handoff. A failed extra is
-encoded again by its own retries.
+made from another file than … : re-encode it`; for an extra `… : package the
+extra again (packageExtra)`), and the event is acked. They are compared once
+more when the package is built, so a file written over meanwhile does not
+end `done`. A handoff that names neither (an older transcoder, `prepared.mkv`
+alone) is packaged as before. The catalog does not get the two keys.
+
+What clears such a handoff: an item's `re-encode` action resets `transcode`
+and `package`, and the transcoder empties the inbox it writes to, then writes
+a new handoff, or none for a file that needs no encode (the file is then
+packaged as it is). `retry` of `transcode` does nothing once it is `done`,
+and the catalog's retries of `package` meet the same handoff. A failed extra
+is encoded again by its own retries, and by `packageExtra`.
+
+On the v2 layout nothing clears a handoff left in `_inbox/` from before the
+switch. Made from another file, it is passed over, as if there were none (an
+item whose `transcode` is `done` still fails, with `re-encode it`). An extra
+is then packaged from its own file only where that file needs no encode: HEVC
+within the transcoder's default caps for a movie (8 Mbit/s of video, 14 for a
+4K picture, 15 GiB).
 
 Without a contract, a package's 0 is the first video frame of v0: every
 ffmpeg pass that writes a track or a script (the remux, the subtitle
