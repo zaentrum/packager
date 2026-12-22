@@ -61,6 +61,20 @@ the transcoder README, "Rendition contract"):
 
 The handoff is deleted after a successful package.
 
+**Made from the title's file.** `renditions.json` names the file the
+transcoder read by its size and quick hash (`source.sizeBytes`,
+`source.qh1`: sha256 of the first 64 KiB, the last 64 KiB and the size as a
+big-endian uint64). The packager compares them with the file the title has
+now, on both layouts, for items and extras. A handoff made from another
+file fails the `package` step before anything runs (`transcoder handoff:
+made from another file than … : re-encode it`), and the event is acked. A
+handoff that names neither (an older transcoder, `prepared.mkv` alone) is
+packaged as before. The catalog does not get the two keys. An item gets a
+new handoff by its `re-encode` action, which resets `transcode` and
+`package`; `retry` of `transcode` does nothing once it is `done`, and the
+catalog's retries of `package` meet the same handoff. A failed extra is
+encoded again by its own retries.
+
 Without a contract, a package's 0 is the first video frame of v0: every
 ffmpeg pass that writes a track or a script (the remux, the subtitle
 sidecars, the styled scripts) is moved by the distance from where ffmpeg

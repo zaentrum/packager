@@ -68,7 +68,7 @@ from . import library
 from .events import build_consumer, is_retry, is_takein, parse_envelope, parse_item_id
 from .katalog import TAKEIN, ClaimedItem, KatalogClient
 from .packager import PACKAGES_ROOT, PackageOptions, StereoLoudness, package_item, probe_source
-from .renditions import ContractError, PackageInputs, resolve_inputs
+from .renditions import MADE_FROM_KEYS, ContractError, PackageInputs, resolve_inputs
 
 log = structlog.get_logger(__name__)
 
@@ -127,9 +127,12 @@ def _source_block(inputs: PackageInputs | None, original: str) -> dict[str, Any]
     source block."""
     raw = inputs.contract.get("source") if inputs is not None else None
     # null is unknown, and so is a 0 / "" for one of the five (a size the
-    # transcoder's probe didn't get); other keys (hdr: false) pass as they are.
+    # transcoder's probe didn't get); other keys (hdr: false) pass as they are,
+    # but those that name the file the handoff was made from, which are the
+    # packager's to check (renditions.MADE_FROM_KEYS).
     block = {k: v for k, v in raw.items()
-             if v is not None and (v or k not in SOURCE_KEYS)} if isinstance(raw, dict) else {}
+             if v is not None and (v or k not in SOURCE_KEYS) and k not in MADE_FROM_KEYS
+             } if isinstance(raw, dict) else {}
     if any(k not in block for k in SOURCE_KEYS) and os.path.exists(original):
         for key, value in probe_source(Path(original)).items():
             block.setdefault(key, value)

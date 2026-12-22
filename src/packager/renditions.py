@@ -12,6 +12,11 @@ Three shapes, newest first:
   * nothing: package the original source (an HEVC source the
     transcoder had no reason to touch).
 
+renditions.json names the file it was made from by its size and quick hash
+(`source.sizeBytes`, `source.qh1`). One made from another file than the
+title's is refused: its encodes are of the old file, and a `"file": null`
+rung is read from the new one.
+
 See the transcoder's README "Rendition contract" for the full schema.
 """
 
@@ -24,16 +29,22 @@ from typing import Any
 
 import structlog
 
+from . import libv2_records as rec
+
 log = structlog.get_logger(__name__)
 
 CONTRACT_FILE = "renditions.json"
 PREPARED_FILE = "prepared.mkv"
 SUPPORTED_VERSIONS = {1}
 
+# The keys of the `source` block that name the file the handoff was made from.
+MADE_FROM_KEYS = ("sizeBytes", "qh1")
+
 
 class ContractError(RuntimeError):
     """renditions.json exists but can't be used (bad JSON, unknown
-    version, v0 missing). The package step fails with this message."""
+    version, v0 missing, made from another file). The package step fails
+    with this message."""
 
 
 @dataclass(frozen=True)
@@ -91,6 +102,7 @@ def _from_contract(path: Path, inbox: Path, original: Path) -> PackageInputs:
     rungs = contract.get("video") or []
     if not rungs:
         raise ContractError(f"{CONTRACT_FILE} lists no video renditions")
+    _check_made_from(contract.get("source"), original)
 
     offset = float(contract.get("timestampOffset") or 0.0)
     inputs: list[VideoInput] = []
@@ -122,6 +134,29 @@ def _from_contract(path: Path, inbox: Path, original: Path) -> PackageInputs:
         timestamp_offset=offset,
         contract=contract,
     )
+
+
+def _check_made_from(source: object, original: Path) -> None:
+    """Raise ContractError unless `original`, the title's file, is the one
+    the handoff's `source` block names. A block that names none (an older
+    transcoder) says nothing, and passes."""
+    named = source if isinstance(source, dict) else {}
+    size, quick = (named.get(key) for key in MADE_FROM_KEYS)
+    if size is None and quick is None:
+        return
+    try:
+        now = original.stat().st_size
+        if size is not None and now != size:
+            differs = f"{size} bytes, the file now {now}"
+        elif quick is not None and rec.qh1(str(original)) != quick:
+            differs = "same size, another quick hash"
+        else:
+            return
+    except FileNotFoundError as e:
+        raise ContractError(f"source file missing: {original}") from e
+    except OSError as e:
+        raise ContractError(f"source file unreadable: {original}: {e.strerror}") from e
+    raise ContractError(f"made from another file than {original.name} ({differs}): re-encode it")
 
 
 def _encoder_of(rung: dict[str, Any]) -> str | None:

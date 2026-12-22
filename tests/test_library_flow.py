@@ -593,11 +593,15 @@ def test_a_record_without_a_library_block_packages_as_before(
 
 # ------------------------------------------------------------- the inputs
 
-def _handoff(inbox: Path) -> None:
+def _made_from(path: Path) -> dict:
+    return {"sizeBytes": path.stat().st_size, "qh1": rec.qh1(str(path))}
+
+
+def _handoff(inbox: Path, made_from: dict | None = None) -> None:
     inbox.mkdir(parents=True, exist_ok=True)
     (inbox / "v1.mkv").write_bytes(b"x")
     (inbox / "renditions.json").write_text(json.dumps({
-        "version": 1, "segmentSeconds": 6, "source": SOURCE_BLOCK,
+        "version": 1, "segmentSeconds": 6, "source": {**SOURCE_BLOCK, **(made_from or {})},
         "video": [{"id": "v0", "label": "source", "file": None, "mode": "copy"},
                   {"id": "v1", "label": "1080p", "file": "v1.mkv", "mode": "encode",
                    "encoder": "libx265"}]}))
@@ -635,6 +639,33 @@ def test_a_done_transcode_whose_handoff_is_gone_is_not_packaged_from_the_origina
     assert catalog.statuses == ["failed"]
     assert catalog.error.startswith("the transcode step is done, but its handoff is in neither ")
     assert binaries.builds == 0
+
+
+@pytest.mark.parametrize("inbox", ["records", "package-store"])
+def test_a_handoff_of_another_file_than_the_titles_is_refused(
+    binaries: Binaries, share: Share, inbox: str,
+) -> None:
+    # renditions.json names the file it was made from; the title has another
+    # now, which the catalog's record names rightly.
+    folder = share.inbox if inbox == "records" else share.legacy_inbox / ITEM
+    _handoff(folder, _made_from(share.original))
+    share.original.write_bytes(bytes(range(256)) * 900)
+    catalog = Catalog(steps={"transcode": "done"})
+    run(share.record(), catalog)
+    assert catalog.statuses == ["failed"]
+    assert catalog.error.startswith("transcoder handoff: made from another file than ")
+    assert binaries.builds == 0 and not catalog.handovers
+    assert not share.item_dir.exists() and (folder / "renditions.json").exists()
+
+
+def test_a_handoff_of_the_titles_own_file_goes_into_the_record(
+    binaries: Binaries, share: Share,
+) -> None:
+    _handoff(share.inbox, _made_from(share.original))
+    catalog = Catalog(steps={"transcode": "done"})
+    run(share.record(), catalog)
+    assert catalog.statuses == ["in_progress", "done"]
+    assert catalog.handovers[0]["source"] == SOURCE_BLOCK
 
 
 @pytest.mark.parametrize("transcode", ["not_applicable", "skipped", None])
@@ -852,6 +883,21 @@ def test_an_extras_file_that_changed(binaries: Binaries, share: Share) -> None:
     assert catalog.statuses == ["in_progress", "failed"]
     assert "the extra's file trailer.mov is" in catalog.error
     assert not x.extra_dir.exists()
+
+
+@pytest.mark.parametrize("inbox", ["records", "package-store"])
+def test_an_extras_handoff_of_another_file_is_refused(
+    binaries: Binaries, share: Share, inbox: str,
+) -> None:
+    x = ExtraShare(share)
+    folder = x.inbox if inbox == "records" else share.legacy_inbox / f"extra-{EXTRA}"
+    _handoff(folder, _made_from(x.file))
+    x.file.write_bytes(bytes(range(256)) * 500)
+    catalog = Catalog()
+    run_extra(x.record(), catalog)                 # the record names the new file
+    assert catalog.statuses == ["failed"]
+    assert catalog.error.startswith("transcoder handoff: made from another file than trailer.mov")
+    assert binaries.builds == 0 and not x.extra_dir.exists()
 
 
 def test_an_extras_handoff_left_in_the_package_store(binaries: Binaries, share: Share) -> None:
