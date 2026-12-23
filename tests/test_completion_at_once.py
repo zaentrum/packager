@@ -15,6 +15,7 @@ from test_catalog_away import COMPLETE, Rig
 from test_interrupted import _went_well
 from test_placing import _another_run
 from test_subtitle_files_away import (
+    BESIDE,
     COPY,
     JOBS,
     REUSING,
@@ -135,7 +136,7 @@ def test_a_record_another_run_completes_between_the_renames_ends_whole(
     rig = _short(job, tmp_path, monkeypatch)
     other = _other_file(rig)
     sdir = rig.share.source_dir
-    rename, replace = os.rename, os.replace
+    place, replace = library._place_new, os.replace
     done: list[int] = []
 
     def second() -> None:
@@ -143,10 +144,11 @@ def test_a_record_another_run_completes_between_the_renames_ends_whole(
             done.append(1)
             _complete_with(rig, tmp_path / "second", other)
 
-    def renamed(src, dst, *args, **kwargs):
-        rename(src, dst, *args, **kwargs)
-        if when == "after the copy" and Path(dst) == sdir / COPY:
+    def placed(src: Path, dst: Path) -> bool:
+        put = place(src, dst)
+        if when == "after the copy" and dst == sdir / COPY:
             second()
+        return put
 
     def replaced(src, dst, *args, **kwargs):
         if when == "before the checksums" and Path(dst) == sdir / library.SUMS:
@@ -155,7 +157,7 @@ def test_a_record_another_run_completes_between_the_renames_ends_whole(
         if when == "after the checksums" and Path(dst) == sdir / library.SUMS:
             second()
 
-    monkeypatch.setattr(os, "rename", renamed)
+    monkeypatch.setattr(library, "_place_new", placed)
     monkeypatch.setattr(os, "replace", replaced)
     rig.run()
     assert done
@@ -174,8 +176,11 @@ def test_two_runs_of_one_version_leave_the_record_whole(
     srt = rig.share.srt
     other = _other_file(rig)
     files = rig._record["subtitleFiles"]
-    real, rename = library._source_into_the_record, os.rename
+    real, place = library._source_into_the_record, library._place_new
     done: list[int] = []
+    # The second run goes on past the first one's lock, as on a share that
+    # keeps it from nobody.
+    monkeypatch.setattr(library, "_LOCK_SECONDS", 0)
 
     def second() -> None:
         if not done:
@@ -189,15 +194,16 @@ def test_two_runs_of_one_version_leave_the_record_whole(
         second()
         real(*args)
 
-    def renamed(src, dst, *args, **kwargs):
-        rename(src, dst, *args, **kwargs)
-        if Path(dst) == rig.share.source_dir / COPY:
+    def placed(src: Path, dst: Path) -> bool:
+        put = place(src, dst)
+        if dst == rig.share.source_dir / COPY:
             second()
+        return put
 
     if at == "before its renames":
         monkeypatch.setattr(library, "_source_into_the_record", into)
     else:
-        monkeypatch.setattr(os, "rename", renamed)
+        monkeypatch.setattr(library, "_place_new", placed)
     rig.run()
     assert done and rig.catalog.steps[rig.step] == "done", rig.catalog.errors
     assert list(_copies(rig).values()) == [other.read_bytes()]
@@ -352,7 +358,7 @@ def test_a_cut_short_completion_over_a_copy_with_other_bytes_is_not_finished(
     assert _folder(rig) == before
 
 
-@pytest.mark.parametrize("job", JOBS)
+@pytest.mark.parametrize("job", BESIDE)
 def test_a_folder_named_like_a_subtitle_is_left_out(
     job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -417,7 +423,7 @@ def test_a_wait_ends_where_the_error_becomes_one_no_wait_mends(
     assert rig.catalog.steps[rig.step] == "failed"
 
 
-@pytest.mark.parametrize("job", JOBS)
+@pytest.mark.parametrize("job", BESIDE)
 def test_a_file_removed_while_it_is_waited_for_is_named(
     job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -436,7 +442,7 @@ def test_a_file_removed_while_it_is_waited_for_is_named(
 
 @pytest.mark.parametrize("number", [errno.EIO, errno.EACCES, errno.EINVAL, errno.ENOENT],
                          ids=lambda n: errno.errorcode[n])
-@pytest.mark.parametrize("job", ["item-v2", "add-v2"])
+@pytest.mark.parametrize("job", ["item-v2", "takein-v2"])
 def test_a_whole_version_needs_no_subtitle_file(
     job: str, number: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

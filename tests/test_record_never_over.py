@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from test_catalog_away import COMPLETE
+from test_completion_at_once import _complete_with, _other_file
 from test_interrupted import _went_well
 from test_subtitle_files_away import (
     COPY,
@@ -168,26 +169,15 @@ def test_no_copy_is_placed_into_a_record_that_moved(
         return place(src, dst)
 
     def another() -> None:
-        doc = json.loads((sdir / records.SOURCE_RECORD).read_text())
-        doc["sidecars"].append({
-            **doc["sidecars"][-1], "file": f"sources/{sdir.name}/subtitle-2.de.srt",
-            "sha256": rec.sha_bytes(OTHER.encode())})
-        (sdir / "subtitle-2.de.srt").write_text(OTHER)
-        body = rec.json_bytes(doc)
-        (sdir / records.SOURCE_RECORD).write_bytes(body)
-        probe = (sdir / records.PROBE_FILE).read_bytes()
-        sums, _ = rec.checksums([
-            rec.record_entry(records.SOURCE_RECORD, body),
-            rec.record_entry(records.PROBE_FILE, probe),
-            *((e["file"].rsplit("/", 1)[1], e["sha256"].removeprefix("sha256:"), 0)
-              for e in doc["sidecars"])])
-        (sdir / library.SUMS).write_bytes(sums)
+        _complete_with(rig, tmp_path / "second", _other_file(rig))
+        placed.clear()                  # the other run's own
 
     monkeypatch.setattr(library, "_place_new", counted)
     _after_the_record_is_read(monkeypatch, another)
     rig.run()
     _went_well(rig)
     assert len(placed) == 1, placed
+    assert len(_source_is_whole(sdir)) == 2
 
 
 @pytest.mark.parametrize("job", REUSING)
@@ -357,14 +347,47 @@ def test_a_run_with_nothing_to_add_is_not_done_over_a_record_that_is_not_whole(
     assert rig.catalog.steps[rig.step] == "failed"
 
 
+@pytest.mark.parametrize("damage", ["the probe changed", "the copy gone", "the copy a folder"])
 def test_an_add_is_not_done_over_a_record_that_is_not_whole(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    damage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """An add reads its subtitle files from the source record."""
     rig = _rig("add-v2", tmp_path, monkeypatch)
-    (rig.share.source_dir / records.PROBE_FILE).write_bytes(b"changed\n")
+    name = records.PROBE_FILE if damage == "the probe changed" else COPY
+    if damage == "the probe changed":
+        (rig.share.source_dir / name).write_bytes(b"changed\n")
+    else:
+        rig.share.srt.unlink()
+        if damage == "the copy a folder":
+            rig.share.srt.mkdir()
     rig.run()
     [error] = rig.catalog.errors
-    assert records.PROBE_FILE in error and "not whole" in error, error
+    assert name in error and "not whole" in error, error
+    assert rig.catalog.steps[rig.step] == "failed" and rig.broker.stop.waited == []
+
+
+@pytest.mark.parametrize("number", [errno.EIO, errno.EACCES, errno.EINVAL, errno.ENOENT],
+                         ids=lambda n: errno.errorcode[n])
+def test_a_whole_add_whose_record_copy_fails_is_failed_and_names_it(
+    number: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its handover was lost, and a copy in its source record fails by now:
+    nothing is done over that record, and the queue goes on."""
+    rig = _rig("add-v2", tmp_path, monkeypatch)
+    rig.catalog.dies = (COMPLETE, "before")
+    rig.dies()
+
+    def waits(n: int) -> None:
+        if n > 100:
+            raise Enough
+
+    rig.broker.stop.on_wait = waits
+    with monkeypatch.context() as hooks:
+        _looks(hooks, rig.share.srt, lambda: number)
+        rig.run()
+    assert len(rig.broker.stop.waited) == (pk._ALONE_LOOKS if number == errno.EIO else 0)
+    [error] = rig.catalog.errors
+    assert COPY in error, error
     assert rig.catalog.steps[rig.step] == "failed"
 
 

@@ -91,6 +91,8 @@ from .katalog import (
 )
 from .machine import NotReady, make_below, make_beside, make_folder
 from .packager import (
+    _DENIED,
+    _NO_WAIT_MENDS,
     SENTINEL,
     STALE_STAGING_SECONDS,
     PackageError,
@@ -98,6 +100,7 @@ from .packager import (
     StereoLoudness,
     _blame,
     _looked_at,
+    _one_file,
     _read_subtitle,
     _remove,
     _rmtree,
@@ -1078,7 +1081,9 @@ def _as_it_is(sdir: Path) -> tuple[bytes, bytes]:
 def _digest_at(path: Path) -> str | None:
     """The digest of the file at a path; None where nothing is there, and ""
     where what is there is no file. A look or a read that fails is neither: a
-    storage that fails is waited for, and nothing is said of the file."""
+    storage that fails is waited for, and nothing is said of the file. One
+    file that fails for 10 minutes while the record's source.json reads fails
+    the title (_one_file)."""
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
             return ""
@@ -1086,6 +1091,11 @@ def _digest_at(path: Path) -> str | None:
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as e:
+        if e.errno not in _DENIED | _NO_WAIT_MENDS:
+            one = _SubtitleFile(path, "", "", False,
+                                original=path.with_name(records.SOURCE_RECORD))
+            raise _one_file(one, e, "a file of a source record",
+                            f"its {records.SOURCE_RECORD}") from e
         _blame(f"{path.name} of a source record can't be read", e.strerror or "", path)
         raise
 
@@ -1651,7 +1661,7 @@ def _done_over_a_whole_record(version_id: str, sdir: Path) -> None:
             return
         _waits(sdir)
     if (fault := _source_fault(sdir)) is not None:
-        raise PackageError(f"versions/{version_id} is there, but its source sources/{sdir.name} "
+        raise PackageError(f"the source of versions/{version_id}, sources/{sdir.name}, "
                            f"is not whole: {fault}")
 
 

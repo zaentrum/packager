@@ -33,6 +33,10 @@ from packager.katalog import ClaimedItem
 
 # Every job that looks at a title's subtitle files.
 JOBS = [*ITEMS, "add-v2", "takein-v2"]
+# Those whose files are beside the original. An add's are the copies in the
+# title's source record: with one gone the record is not whole, and the step
+# fails (test_record_never_over.py).
+BESIDE = [job for job in JOBS if job != "add-v2"]
 COPY = "subtitle-1.en.srt"
 
 
@@ -242,7 +246,7 @@ def test_a_subtitle_file_denied_for_one_look_is_looked_at_again(
 
 # --------------------------------------------------------- one that is not there
 
-@pytest.mark.parametrize("job", JOBS)
+@pytest.mark.parametrize("job", BESIDE)
 def test_a_subtitle_file_that_is_not_there_is_named_in_the_steps_details(
     job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -260,7 +264,7 @@ def test_a_subtitle_file_that_is_not_there_is_named_in_the_steps_details(
 
 @pytest.mark.parametrize("dies", [(STEP, "before"), (COMPLETE, "after"), (COMPLETE, "before")],
                          ids=["before-the-step", "once-recorded", "before-the-handover"])
-@pytest.mark.parametrize("job", JOBS)
+@pytest.mark.parametrize("job", BESIDE)
 def test_a_run_ended_after_a_restart_still_names_the_file(
     job: str, dies: tuple[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

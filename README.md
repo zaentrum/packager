@@ -353,7 +353,9 @@ bytes it read then. No package is made without a file unsaid:
   `EFBIG`, `EBADMSG`, `ENOSYS`, `ENOTSUP`.
 - **It is not there:** it is looked for a second time, then the title is
   packaged without it, and the `done` step's details end with
-  `subs_missing=<name>,<name>`.
+  `subs_missing=<name>,<name>`. Not so for an add on library v2, whose files
+  are the source record's own copies: with one gone the record is not whole,
+  and the step fails and names it.
 - **It is there and is no subtitle** (ffmpeg can't convert it, tried twice,
   or it is too large to be one): it is left out, logged, and the `done`
   step's details name it (`subs_left_out=`). So is a file the record names
@@ -1070,7 +1072,8 @@ that lacks a copy gets more (step 6). A run:
 A version that is whole and there already — a run whose handover was lost —
 is reported again as it is. It needs no subtitle file: one that can't be
 read by then is neither waited for nor fails the run. Its source record has
-to be whole, looked at four times a second apart.
+to be whole, looked at four times a second apart, and that goes for the copies
+in it too, which are an add's subtitle files.
 
 **A source record that two runs write.** What holds it:
 
@@ -1091,7 +1094,8 @@ to be whole, looked at four times a second apart.
   checksums are written again. A record that is not whole, or is no longer
   as this run read it, is read again with steps 3 to 5 after it, and after
   four tries the step fails and names the file. It is never `done` over such
-  a record.
+  a record. One file of it that can't be read while its `source.json` can is
+  waited for 10 minutes; then the step fails and names it.
 - **A copy no list names** that this run put there is taken out again,
   whatever error ended the run, `source.json` read again right before. One that
   can't be told to be this run's stays (`packager.library.copy_left`).

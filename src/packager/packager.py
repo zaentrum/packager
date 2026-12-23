@@ -4461,10 +4461,7 @@ def _looked_at(f: _SubtitleFile, *, again: bool = False) -> _SubtitleFile:
         if e.errno in _NO_FILE:
             return replace(f, unread=e.strerror)
         if e.errno not in _NOT_THERE | _DENIED | _NO_WAIT_MENDS:
-            if _alone.pop(f.path, 0) >= _ALONE_LOOKS:
-                raise PackageError(f"a subtitle file can't be read for 10 minutes while the "
-                                   f"original can: {e.strerror}: {f.path}") from e
-            raise _unreadable(f, e) from e
+            raise _one_file(f, e) from e
         if not again:
             if e.errno not in _NOT_THERE:
                 _pause(_SECOND_LOOK_SECONDS)     # what refuses may be changing
@@ -4477,13 +4474,24 @@ def _looked_at(f: _SubtitleFile, *, again: bool = False) -> _SubtitleFile:
     return look
 
 
-def _unreadable(f: _SubtitleFile, error: OSError) -> NotReady:
-    """The wait for a subtitle file that can't be read: for as long as it
-    can't, and `moment`, so that one that reads in every wait and fails every
-    run fails its title in the end. One that can't be read _ALONE_LOOKS times
-    while its original can is that file's trouble and no storage's: the wait
-    ends, and the run's next look fails the title, which names it."""
-    reason = f"a subtitle file can't be read: {error.strerror or type(error).__name__}: {f.path}"
+def _one_file(f: _SubtitleFile, error: OSError, what: str = "a subtitle file",
+              beside: str = "the original") -> NotReady:
+    """The wait for a file the storage fails on. PackageError once it has been
+    looked at _ALONE_LOOKS times while the file beside it (`original`) could
+    be read."""
+    if _alone.pop(f.path, 0) >= _ALONE_LOOKS:
+        raise PackageError(f"{what} can't be read for 10 minutes while {beside} can: "
+                           f"{error.strerror}: {f.path}") from error
+    return _unreadable(f, error, what)
+
+
+def _unreadable(f: _SubtitleFile, error: OSError, what: str) -> NotReady:
+    """The wait for a file that can't be read: for as long as it can't, and
+    `moment`, so that one that reads in every wait and fails every run fails
+    its title in the end. One that can't be read _ALONE_LOOKS times while the
+    file beside it can is that file's trouble and no storage's: the wait ends,
+    and the run's next look fails the title, which names it."""
+    reason = f"{what} can't be read: {error.strerror or type(error).__name__}: {f.path}"
 
     def still() -> str | None:
         try:
