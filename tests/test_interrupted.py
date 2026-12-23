@@ -761,3 +761,89 @@ def test_a_handle_the_share_no_longer_knows_fails_no_title(
     rig.run()
     assert met and len(rig.broker.stop.waited) == 1
     _went_well(rig)
+
+
+# ---------------------------------------------- a look that itself raises
+
+@pytest.mark.parametrize("code", [errno.ESTALE, errno.EIO, errno.EACCES, errno.EHOSTDOWN],
+                         ids=["stale", "io", "denied", "host-down"])
+@pytest.mark.parametrize("when", ["at the step", "in the wait"])
+@pytest.mark.parametrize("job", [*ITEMS, "add-v2"])
+def test_a_look_at_the_share_that_raises_is_waited_out(
+    job: str, when: str, code: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(job, tmp_path, monkeypatch)
+    _lost_after_the_record(rig, tmp_path, monkeypatch)
+    stat, raised = os.stat, []
+
+    def looks(path, *args, **kwargs):
+        if isinstance(path, str | os.PathLike) and Path(path).is_relative_to(rig.share.lib):
+            waited = len(rig.broker.stop.waited)
+            if waited == 2 if when == "in the wait" \
+                    else waited < 2 and os.path.isdir(tmp_path / "away"):
+                raised.append(path)
+                raise _fails(code, path)
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", looks)
+    logs = rig.run()                 # the loop goes on: nothing raises out of it
+    assert raised and len(rig.broker.stop.waited) == 3
+    # By the look itself, not by the loop's guard.
+    assert not [line for line in logs if line["event"] == "packager.look_failed"]
+    _went_well(rig)
+    assert rig.catalog.posts == 1 and not rig.inbox.exists()
+
+
+@pytest.mark.parametrize("ends", ["the look works again", "the catalog gives the step up"])
+def test_a_recheck_that_raises_ends_no_loop(
+    ends: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The loop's own guard, whatever the look is: said once, and waited on."""
+    rig = _rig("item-v2", tmp_path, monkeypatch)
+    again = ends == "the look works again"
+    _lost_after_the_record(rig, tmp_path, monkeypatch, back_at=5 if again else 0)
+    real, calls = library.encoded_again, []
+
+    def encoded_again(handoffs):
+        calls.append(1)              # the first is the step's own, then the wait's
+        if len(calls) > 1 and (len(calls) <= 4 or not again):
+            raise ValueError("anything")
+        return real(handoffs)
+
+    lost = rig.broker.stop.on_wait
+
+    def on_wait(waits: int) -> None:
+        lost(waits)
+        if waits == 3 and not again:
+            rig.catalog.steps["package"] = "failed"
+
+    rig.broker.stop.on_wait = on_wait
+    monkeypatch.setattr(library, "encoded_again", encoded_again)
+    said = [line["event"] for line in rig.run()]
+    assert said.count("packager.look_failed") == 1 and rig.broker.committed == 1
+    if again:
+        assert len(rig.broker.stop.waited) == 5
+        rig.ended_well()
+    else:                            # by the rules of the wait: the next report
+        assert said.count("packager.wait_over") == 1 and rig.catalog.errors == []
+        assert rig.catalog.steps["package"] == "failed"
+
+
+@pytest.mark.parametrize("job", ITEMS)
+def test_a_look_at_the_handoff_that_raises_at_the_start_leaves_nothing_behind(
+    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(job, tmp_path, monkeypatch)
+    stat, met = os.stat, []
+
+    def looks(path, *args, **kwargs):
+        if not met and isinstance(path, str | os.PathLike) \
+                and Path(path) == rig.inbox / "renditions.json":
+            met.append(path)
+            raise _fails(errno.EIO, path)
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", looks)
+    rig.run()
+    assert met and rig.broker.stop.waited == []
+    rig.ended_well()

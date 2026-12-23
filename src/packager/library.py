@@ -1536,15 +1536,18 @@ UNREADABLE = "unreadable"
 def handoff_id(inbox: Path) -> str | None:
     """What tells an inbox's handoff from the next one written there: when
     its last file was written and, of a renditions.json, what it says. None
-    when the inbox holds none, by two looks (one may be of a share that was
-    away for it), UNREADABLE when it can't be read. No inode: some network
-    file systems give an unchanged file another."""
-    return _look_for_handoff(inbox) or _look_for_handoff(inbox)
+    when the inbox holds none, UNREADABLE when it can't be read; either is
+    looked at a second time (a share may be away for one look). No inode:
+    some network file systems give an unchanged file another."""
+    first = _look_for_handoff(inbox)
+    if first not in (None, UNREADABLE):
+        return first
+    return _look_for_handoff(inbox) or first
 
 
 def _look_for_handoff(inbox: Path) -> str | None:
-    path = _handoff_file(inbox)
     try:
+        path = _handoff_file(inbox)      # raises too: ESTALE, EIO, EACCES
         st = path.stat()
         says = rec.sha_bytes(path.read_bytes()) if path.name == CONTRACT_FILE else st.st_size
     except FileNotFoundError:
@@ -1562,13 +1565,18 @@ def _others(before: str | None, now: str | None) -> bool:
 def encoded_again(handoffs: dict[Path, str | None]) -> bool | None:
     """Whether an inbox holds another handoff than when the run began, or
     none any more: the item is being encoded again, or was. None where that
-    can't be told: a handoff that was read is not there, and neither is the
-    folder its inbox lies in, which no encode removes: the share is away."""
+    can't be told: a handoff that was read can't be found or read, and neither
+    can the folder its inbox lies in, which no encode removes: the share is
+    away."""
     again = False
     for inbox, before in handoffs.items():
         now = handoff_id(inbox)
-        if before not in (None, UNREADABLE) and now is None:    # it was there
-            if not inbox.parent.is_dir():
+        if before not in (None, UNREADABLE) and now in (None, UNREADABLE):    # it was there
+            try:
+                there = inbox.parent.is_dir()
+            except OSError:
+                there = False
+            if not there:
                 return None
             now = handoff_id(inbox)       # a share away for that one look is back
         again = again or _others(before, now)

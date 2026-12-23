@@ -209,6 +209,7 @@ class _Wait:
     error: NotReady
     heard: float
     word: str | None = None
+    unseen: bool = False    # a look at what it waits for raised, and that was said
 
 
 class Messages:
@@ -251,7 +252,15 @@ class Messages:
                 log.warning(f"{self._event}.wait_over", **ids, reason=over)
                 self._end(place, msg)
                 return
-            if (why := waits_for.error.still()) is not None:
+            try:
+                why = waits_for.error.still()
+            except Exception as e:    # not known: the wait goes on, the loop with it
+                if not waits_for.unseen:
+                    waits_for.unseen = True
+                    log.exception(f"{self._event}.look_failed", **ids, error=str(e)[:300])
+                self._again(msg)
+                return
+            if why is not None:
                 log.error(f"{self._event}.not_ready", **ids, reason=why)
                 self._again(msg)
                 return

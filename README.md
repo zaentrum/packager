@@ -172,7 +172,9 @@ can't be made is made again after the next 30 seconds. The wait ends, with
 failed, finished, was reset or is gone), or has taken no report for an hour:
 it retries a step that runs and says nothing more. A step the catalog has not
 taken as running is not given up: that of a first event is retried only once
-it runs.
+it runs. A look at what an event waits for that itself fails tells nothing: the
+event waits on, under the same rules, with `packager.look_failed` in the log
+once.
 
 Each wait is one log event with the title's id and the reason:
 `packager.catalog.unavailable` (a read) or `packager.catalog.unrecorded` (a
@@ -183,11 +185,11 @@ A handoff is deleted only when it is known to be the one that was packaged;
 one that can't be told stays, with a log line (`packager.inbox.kept`). Where the
 item was encoded again in the meantime, its inbox holds another one, or
 none yet: that stays, and so does the step, for the new run
-(`packager.item.overtaken`). A handoff that was read and is not there, with the
-folder the inboxes lie in gone too, says nothing of an encode: the share is
-away. The event waits, uncommitted, with `packager.not_ready` in the log, the
-step is reported `in_progress` meanwhile, and it is recorded once the folder is
-back.
+(`packager.item.overtaken`). A handoff that was read and can't be found or
+read, with the folder the inboxes lie in gone too, or not to be looked at, says
+nothing of an encode: the share is away. The event waits, uncommitted, with
+`packager.not_ready` in the log, the step is reported `in_progress` meanwhile,
+and it is recorded once the folder is back.
 
 ### When a handoff is deleted
 
