@@ -369,16 +369,22 @@ fails is not "there is none":
   attachments, for the source record, and the probes of the tools' versions.
   The `done` message's `source` block leaves out what such a probe can't
   give, rather than wait.
-- A tool that fails for the file's sake is run a second time. Where it fails
-  again, HDR10 data fails the step (`the original's HDR10 metadata can't be
+- A tool that fails for the file's sake is run a second time — VobSub tracks
+  (mkvextract's, all in one run) and DVB tracks (which ffmpeg can't write)
+  are tried once. Where it fails again, HDR10 data fails the step (`the
+  original's HDR10 metadata can't be read: …`), and so does a probe of the
+  original for its tracks' languages (`the original's tracks can't be
   read: …`); fonts and subtitles are left out and named.
+- A look at the first frames that gets none (a stream cut in the middle of a
+  group of pictures) reads further into the file; one that gets none there
+  either has failed, and is never taken for "there is no HDR10 data".
 
 The `done` step's details end with what is lacking, each only where there is
 something:
 
 | Field | Value |
 |---|---|
-| `hdr10=` | `partial`: the original wasn't there, and v0 has one kind of the two |
+| `hdr10=` | `partial`: the original wasn't there, and v0 doesn't have both kinds |
 | `fonts_left_out=` | the attachments' file names (`streamN` without one), or `unread`: they couldn't be listed |
 | `subs_left_out=` | subtitle file names, and embedded tracks by their ids (`sub2`; `sub2.ass`: the styled original alone) |
 | `subs_missing=` | names of subtitle files that are not there |
