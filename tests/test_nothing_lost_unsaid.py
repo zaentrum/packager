@@ -19,7 +19,17 @@ from pathlib import Path
 
 import pytest
 from test_catalog_away import COMPLETE, ITEMS, STEP, Message, Rig
-from test_hdr10 import CLLI, FRAME_FORM, MATROSKA_FORM, MDCV, METADATA, _probe, _staged, _stream, init
+from test_hdr10 import (
+    CLLI,
+    FRAME_FORM,
+    MATROSKA_FORM,
+    MDCV,
+    METADATA,
+    _probe,
+    _staged,
+    _stream,
+    init,
+)
 from test_interrupted import _went_well
 from test_subtitle_files_away import _has_the_subtitle, _looks, _package, _rig, _said
 
@@ -238,7 +248,8 @@ def test_a_probe_of_the_original_that_the_storage_fails_is_waited_for(
     assert _boxes(rig) == (True, True, True)
 
 
-@pytest.mark.parametrize("has", [[MATROSKA_FORM[0]], [MATROSKA_FORM[1]]], ids=["light", "mastering"])
+@pytest.mark.parametrize("has", [[MATROSKA_FORM[0]], [MATROSKA_FORM[1]]],
+                         ids=["light", "mastering"])
 def test_half_of_the_data_of_a_stand_in_is_written_and_not_said(
     has: list[dict], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -252,7 +263,8 @@ def test_half_of_the_data_of_a_stand_in_is_written_and_not_said(
     (tmp_path / "v0").mkdir()
     (tmp_path / "v0" / "init.mp4").write_bytes(init())
     assert pk._write_hdr10(videos, tmp_path, got) == set()
-    assert got.boxes() in (CLLI, MDCV) and got.boxes() in (tmp_path / "v0" / "init.mp4").read_bytes()
+    written = (tmp_path / "v0" / "init.mp4").read_bytes()
+    assert got.boxes() in (CLLI, MDCV) and got.boxes() in written
     # Both kinds, or the original's own answer: whole.
     both = _stream("smpte2084", side_data=MATROSKA_FORM)
     whole = pk._hdr10_metadata(inputs, _probe(both), tmp_path / "gone.mkv", videos)
@@ -413,9 +425,10 @@ def test_a_storage_that_fails_every_run_and_reads_in_every_wait_fails_the_title(
     assert rig.catalog.steps[rig.step] == "failed" and not rig.package_whole()
 
 
-@pytest.mark.parametrize(("number", "says"), [(errno.EIO, EIO), (errno.ESTALE, os.strerror(errno.ESTALE)),
-                                              (errno.EACCES, None), (errno.ENOENT, None)],
-                         ids=["io", "stale", "denied", "gone"])
+@pytest.mark.parametrize(("number", "says"), [
+    (errno.EIO, EIO), (errno.ESTALE, os.strerror(errno.ESTALE)),
+    (errno.EACCES, None), (errno.ENOENT, None),
+], ids=["io", "stale", "denied", "gone"])
 def test_the_packagers_own_look_says_when_the_storage_fails(
     number: int, says: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
