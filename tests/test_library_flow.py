@@ -71,6 +71,8 @@ class Binaries:
         monkeypatch.setattr(pk, "_run_ffmpeg_capturing", self._ffmpeg)
         # The stand-ins' originals are no films: their attachments, none.
         monkeypatch.setattr(pk, "_font_attachments", lambda _original, _left_out=None: [])
+        # And their playlists, no film's length (test_half_a_film).
+        monkeypatch.setattr(pk, "_check_lengths", lambda _hls, _renditions: None)
         monkeypatch.setattr(records, "probe_original",
                             lambda path: records.OriginalProbe(_raw_probe(self.codec),
                                                                "ffprobe version test"))

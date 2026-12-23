@@ -384,6 +384,18 @@ fails is not "there is none":
   group of pictures) reads further into the file; one that gets none there
   either has failed, and is never taken for "there is no HDR10 data".
 
+**A package shorter than its source is not done**, whatever the tools said.
+Each rendition's playlist is held against what its source says the stream
+lasts (its duration, else its `DURATION` tag, else the file's), less what
+lies before the package's first picture. One that is shorter is compared
+with the source's packets, each stream's from its first key frame on (a
+recording may start between two), which reads the source once more: the step fails
+(`the package is shorter than its source`) where the file ends before the
+length it gives, or where the rendition holds less than the stream does.
+"Shorter" is by more than 1 s, or more than 0.02 % of a film longer than
+83 minutes; healthy files fall short by 0.1 s at most. A storage that fails
+is waited for instead.
+
 The `done` step's details end with what is lacking, each only where there is
 something:
 
