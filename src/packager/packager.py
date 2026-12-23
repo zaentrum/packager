@@ -5107,8 +5107,8 @@ def _hdr10_metadata(inputs: PackageInputs, probe: _Probe, original: Path,
     A look that fails is not "none": a storage that fails it is waited for,
     and a file that fails it twice fails the run (_by_tool). v0's own stands
     in only where the original isn't there, or holds no video; where it then
-    lacks one of the two kinds, what the original had of it isn't known
-    (partial)."""
+    lacks one of the two kinds, or both, what the original had of it isn't
+    known (partial, with nothing to write where it lacks both)."""
     if not any(_carries_hdr10(v.probe.video) for v in videos):
         return None
     what = "the original's HDR10 metadata can't be read"
@@ -5120,8 +5120,8 @@ def _hdr10_metadata(inputs: PackageInputs, probe: _Probe, original: Path,
                 original, source.video, source.video_index))
     path = inputs.primary.path
     found = _by_tool(what, path, lambda: hdr10.of_original(path, probe.video, probe.video_index))
-    if not own and found is not None and (found.mastering is None or found.light_level is None):
-        return replace(found, partial=True)
+    if not own and (found is None or found.mastering is None or found.light_level is None):
+        return replace(found or hdr10.StaticMetadata(found_in="frames"), partial=True)
     return found
 
 
@@ -5144,7 +5144,7 @@ def _write_hdr10(videos: list[_StagedVideo], hls_dir: Path,
     nothing: a rung whose init segment can't take the boxes fails the run
     (PackageError), so that a package never says its rungs carry the
     metadata while one of them lacks it."""
-    if metadata is None:
+    if metadata is None or not metadata.boxes():
         return set()
     rungs = [v.rung.id for v in videos if _carries_hdr10(v.probe.video)]
     failed = [rid for rid in rungs if not hdr10.write_into(hls_dir / rid / "init.mp4", metadata)]

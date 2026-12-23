@@ -212,6 +212,7 @@ def note_missing(
     doc = json.loads(sentinel.read_bytes())
     doc.pop("missing", None)
     doc.pop("lacks", None)
+    doc.pop("subsMissing", None)          # where an earlier packager kept those names
     if missing is not None:
         doc["missing"] = list(missing)
     if lacks:
@@ -234,9 +235,11 @@ def missing_of(staging_dir: Path) -> list[str] | None:
 def lacks_of(staging_dir: Path) -> dict[str, list[str]]:
     """What the package built in this staging folder lacks that the title
     has, by the step details' names; nothing where its sentinel names
-    nothing, is gone or can't be read."""
+    nothing, is gone or can't be read. A sentinel an earlier packager wrote
+    names only the subtitle files it did not find (`subsMissing`)."""
     try:
-        lacks = json.loads((staging_dir / SENTINEL).read_bytes()).get("lacks")
+        doc = json.loads((staging_dir / SENTINEL).read_bytes())
+        lacks = doc.get("lacks") or {"subs_missing": doc.get("subsMissing")}
     except (OSError, ValueError, AttributeError):
         return {}
     if not isinstance(lacks, dict):

@@ -33,7 +33,7 @@ from test_hdr10 import (
 from test_interrupted import _went_well
 from test_subtitle_files_away import _has_the_subtitle, _looks, _package, _rig, _said
 
-from packager import hdr10, machine
+from packager import hdr10, library, machine
 from packager import packager as pk
 from packager.machine import NotReady
 from packager.renditions import PackageInputs, VideoInput
@@ -321,6 +321,31 @@ def test_data_that_is_partly_known_is_named_in_the_steps_details(
     assert _details(said).endswith(" hdr10=partial"), _details(said)
     assert _boxes(rig) == (True, True, None)
 
+
+@pytest.mark.parametrize("job", PACKAGING)
+def test_without_the_original_and_with_neither_kind_the_step_still_says_partial(
+    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(job, tmp_path, monkeypatch)
+    said = _said(rig)
+    _hdr(rig, monkeypatch, None, lambda: {"frames": [{}]})
+    there = pk._is_there
+    monkeypatch.setattr(pk, "_is_there", lambda what, path: what != HDR10 and there(what, path))
+    rig.run()
+    _went_well(rig)
+    assert _details(said).endswith(" hdr10=partial"), _details(said)
+    assert _boxes(rig) == (False, False, None)
+
+
+def test_the_missing_files_an_earlier_packager_kept_are_still_named(tmp_path: Path) -> None:
+    sentinel = tmp_path / library.SENTINEL
+    sentinel.write_text(json.dumps({"handoff": "h", "subsMissing": ["a.srt", "b.srt"]}))
+    assert library.lacks_of(tmp_path) == {"subs_missing": ["a.srt", "b.srt"]}
+    library.note_missing(tmp_path, None, {"subs_missing": ["c.srt"]})
+    assert library.lacks_of(tmp_path) == {"subs_missing": ["c.srt"]}
+    library.note_missing(tmp_path, None)
+    assert library.lacks_of(tmp_path) == {}
+    assert "subsMissing" not in sentinel.read_text()
 
 
 # ---------------------------------------------------------------------- fonts
