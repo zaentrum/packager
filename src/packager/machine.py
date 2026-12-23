@@ -34,6 +34,11 @@ _STALE = (errno.ESTALE, errno.ENOTCONN)
 # The programs runs start. An error that names a file of another name, with no
 # folder, is about a file: a removal names one so.
 _PROGRAMS = ("ffmpeg", "ffprobe", "packager", "mkvmerge", "mkvextract")
+# The answers of a storage that fails, and a tool's words for them.
+STORAGE_ERRNOS = frozenset({errno.EIO, errno.ESTALE, errno.ENOTCONN, errno.ETIMEDOUT,
+                            errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ENETDOWN,
+                            errno.ENETUNREACH, errno.ECONNRESET})
+STORAGE_WORDS = tuple(os.strerror(n) for n in sorted(STORAGE_ERRNOS))
 
 
 class NotReady(Unavailable):
@@ -66,6 +71,18 @@ def out_of_memory(error: BaseException) -> bool:
     return any(isinstance(e, MemoryError) or (isinstance(e, OSError) and e.errno in _NO_MEMORY)
                or (isinstance(e, RuntimeError) and "can't start new thread" in str(e))
                for e in _chain(error))
+
+
+def storage_fails(path: Path) -> str | None:
+    """Why the storage can't give the file at `path`, by a look of this
+    process's own; None where it can, or where the answer is one about the
+    file (not there, not allowed)."""
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+    except OSError as e:
+        return f"{e.strerror}: {path}" if e.errno in STORAGE_ERRNOS else None
+    return None
 
 
 class FolderMissing(FileNotFoundError):
