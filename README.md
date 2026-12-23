@@ -997,10 +997,11 @@ that lacks a copy gets more (step 6). A run:
    for an establish or a takein, the original into `version/`, last, then
    `version/` into `versions/<versionId>/`. Another run may write the same
    source record: where it is there by then, or no longer as this run read
-   it — before the renames, or after them — the run reads it again, with
-   steps 3 to 5 after it, and after four tries fails. No lock is taken: two
-   runs whose renames fall together can leave a record that fails its
-   checksums, which the next run that needs to add to it says;
+   it — before the renames, or after them — the run takes out the copies it
+   put there that no list names, reads it again, with steps 3 to 5 after it,
+   and after four tries fails. No lock is taken: two runs whose renames fall
+   together can leave a record that fails its checksums, which the next run
+   that needs to add to it says;
 7. hands the version to the catalog (`POST /api/items/{id}/packaging-complete`
    with `layout: v2`: the version and package ids, `versionDir`, the
    `.complete` value, `package.json` as written, the source id, the

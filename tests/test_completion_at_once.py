@@ -134,7 +134,9 @@ def test_a_record_another_run_completes_between_the_renames_ends_whole(
 def test_two_runs_of_one_version_leave_the_record_whole(
     job: str, at: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A whole second run, which was told of another file alone."""
+    """A whole second run, which was told of another file alone. It takes the
+    first one's staging folder, so the first one ends there: the record holds
+    what the second one listed, and no copy besides."""
     rig = _short(job, tmp_path, monkeypatch)
     srt = rig.share.srt
     other = _other_file(rig)
@@ -165,7 +167,8 @@ def test_two_runs_of_one_version_leave_the_record_whole(
         monkeypatch.setattr(os, "rename", renamed)
     rig.run()
     assert done and rig.catalog.steps[rig.step] == "done", rig.catalog.errors
-    assert sorted(_copies(rig).values()) == sorted([srt.read_bytes(), other.read_bytes()])
+    assert list(_copies(rig).values()) == [other.read_bytes()]
+    assert srt.is_file()
 
 
 @pytest.mark.parametrize("job", ["item-v2", "takein-v2"])

@@ -811,7 +811,10 @@ def _source_into_the_record(
     Another run may write the same record. _Moved, and the caller starts
     again, where there is a record in the staged one's place, where the one
     in place is no longer as this run read it, where a copy's name has other
-    bytes by now, or where the record is not this run's once written."""
+    bytes by now, or where the record is not this run's once written, with
+    every copy it adds. A copy this run put there and no list names is taken
+    out again first, so that the record stays whole whether or not the run
+    can start again."""
     sdir, staged = Path(lib.source.record_dir), staging / "source"
     sid = lib.source.source_id
     if source.new:
@@ -829,20 +832,40 @@ def _source_into_the_record(
             raise _Moved(f"sources/{sid} changed while it was completed")
 
     unmoved()
-    for name in source.added:
-        there = _digest_at(sdir / name)
-        if there is None:
-            os.rename(staged / name, sdir / name)
-        elif there != rec.sha_file(str(staged / name)):      # else a run that died put it there
-            raise _Moved(f"sources/{sid} got another {name} while it was completed")
-    unmoved()                     # again: the copies take their time on a share
-    mine = (staged / records.SOURCE_RECORD).read_bytes(), (staged / SUMS).read_bytes()
-    os.replace(staged / records.SOURCE_RECORD, sdir / records.SOURCE_RECORD)
-    os.replace(staged / SUMS, sdir / SUMS)
-    if _as_it_is(sdir) != mine:
-        raise _Moved(f"sources/{sid} changed while it was completed")
+    digests = {c.name: c.sha256 for c in source.copies if c.name in source.added}
+    put: list[str] = []
+    try:
+        for name in source.added:
+            there = _digest_at(sdir / name)
+            if there is None:
+                os.rename(staged / name, sdir / name)
+                put.append(name)
+            elif there != digests[name]:          # else a run that died put it there
+                raise _Moved(f"sources/{sid} got another {name} while it was completed")
+        unmoved()                 # again: the copies take their time on a share
+        mine = (staged / records.SOURCE_RECORD).read_bytes(), (staged / SUMS).read_bytes()
+        os.replace(staged / records.SOURCE_RECORD, sdir / records.SOURCE_RECORD)
+        os.replace(staged / SUMS, sdir / SUMS)
+        if _as_it_is(sdir) != mine or any(_digest_at(sdir / n) != d for n, d in digests.items()):
+            raise _Moved(f"sources/{sid} changed while it was completed")
+    except _Moved:
+        _take_out(sdir, {name: digests[name] for name in put})
+        raise
     log.info("packager.library.source_completed", item_id=item.id,
              source_id=sid, added=list(source.added) or None)
+
+
+def _take_out(sdir: Path, copies: dict[str, str]) -> None:
+    """Remove the copies a run put into a source record that moved under it:
+    those of them that are still its bytes and that source.json doesn't
+    name."""
+    if not copies:
+        return
+    doc = json.loads((sdir / records.SOURCE_RECORD).read_text())
+    named = {str(e.get("file") or "").rsplit("/", 1)[-1] for e in doc.get("sidecars") or []}
+    for name, digest in copies.items():
+        if name not in named and _digest_at(sdir / name) == digest:
+            (sdir / name).unlink()
 
 
 def _as_it_is(sdir: Path) -> tuple[bytes, bytes]:
