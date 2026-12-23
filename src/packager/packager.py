@@ -1549,14 +1549,13 @@ def _probe_of_source(packaged: Path, source: Path) -> _Probe | None:
     """The source's own probe when the packaged file (v0) is the
     transcoder's encode of it, for _source_ordinals: the trackLanguages
     ordinals count the source's tracks. None when v0 is the source, or the
-    source can't be probed (gone, unreadable)."""
-    if packaged == source or not source.exists():
+    source is not there. A probe that fails is not "there is none", or the
+    languages would go to other tracks: a storage that fails it is waited for,
+    and a file that fails it twice fails the run (_by_tool)."""
+    what = "the original's tracks can't be read"
+    if packaged == source or not _is_there(what, source):
         return None
-    try:
-        return _ffprobe(source)
-    except (OSError, ValueError, subprocess.CalledProcessError) as e:
-        log.warning("packager.source_probe_failed", path=str(source), error=str(e)[:200])
-        return None
+    return _by_tool(what, source, lambda: _ffprobe(source))
 
 
 # The tags that name no language: undetermined, and no linguistic content

@@ -6,11 +6,15 @@ binaries: ffmpeg and ffprobe are stubbed)."""
 
 from __future__ import annotations
 
+import errno
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from packager import packager as pk
+from packager.machine import NotReady
 
 
 def _s(codec: str, lang: str | None = None, title: str = "") -> dict:
@@ -116,6 +120,40 @@ def test_the_source_is_probed_only_when_v0_is_an_encode_of_it(
     assert pk._probe_of_source(encode, tmp_path / "gone.mkv") is None
     assert pk._probe_of_source(encode, source) is not None
     assert probed == [source]
+
+
+@pytest.mark.parametrize(("said", "expected"), [
+    ("Invalid data found when processing input", pk.PackageError),
+    (os.strerror(errno.EIO), NotReady),
+], ids=["the-file", "the-storage"])
+def test_a_probe_of_the_source_that_fails_never_shifts_the_languages(
+    said: str, expected: type[Exception], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fails(_path: Path) -> pk._Probe:
+        raise subprocess.CalledProcessError(1, ["ffprobe"], "", said)
+
+    monkeypatch.setattr(pk, "_ffprobe", fails)
+    source = tmp_path / "movie.mkv"
+    source.write_bytes(b"x")
+    with pytest.raises(expected, match="the original's tracks can't be read"):
+        pk._probe_of_source(tmp_path / "prepared.mkv", source)
+
+
+def test_a_probe_of_the_source_that_fails_once_is_taken_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers: list[pk._Probe | None] = [None, _probe([])]
+
+    def probe(_path: Path) -> pk._Probe:
+        if (got := answers.pop(0)) is None:
+            raise subprocess.CalledProcessError(1, ["ffprobe"], "", "Invalid data found")
+        return got
+
+    monkeypatch.setattr(pk, "_ffprobe", probe)
+    source = tmp_path / "movie.mkv"
+    source.write_bytes(b"x")
+    assert pk._probe_of_source(tmp_path / "prepared.mkv", source) is not None
+    assert not answers
 
 
 def test_the_remux_and_the_manifest_carry_the_effective_language(
