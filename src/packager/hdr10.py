@@ -41,7 +41,7 @@ import structlog
 
 from .machine import run_tool
 
-log =structlog.get_logger(__name__)
+log = structlog.get_logger(__name__)
 
 # ffprobe's names of the two side data types.
 MASTERING = "Mastering display metadata"
