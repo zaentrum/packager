@@ -4278,10 +4278,13 @@ class _SubtitleFile:
 
 
 # What a look says where a file is not there, where it is no file that can be
-# read, and where the packager may not read it.
+# read, where the packager may not read it, and where it can't be read for a
+# reason no wait mends: a file system that will not give this file.
 _NOT_THERE = frozenset({errno.ENOENT, errno.ENOTDIR})
 _NO_FILE = frozenset({errno.EISDIR, errno.ELOOP, errno.ENAMETOOLONG})
 _DENIED = frozenset({errno.EACCES, errno.EPERM})
+_NO_WAIT_MENDS = frozenset({errno.EINVAL, errno.EILSEQ, errno.EOVERFLOW, errno.EFBIG,
+                            errno.EBADMSG, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP})
 
 
 def _read_subtitle(f: _SubtitleFile) -> _SubtitleFile:
@@ -4296,9 +4299,9 @@ def _looked_at(f: _SubtitleFile, *, again: bool = False) -> _SubtitleFile:
     the source record are made of what that look read. One that is no file to
     read (a folder, too large) says why (`unread`). One that is not there is
     asked for a second time (`again`), and then is `gone`: the run goes on
-    without it and names it. One the packager may not read, asked twice,
-    fails the run: waiting mends no setting. Any other answer says nothing
-    about the file: NotReady, and the run waits for it."""
+    without it and names it. One the packager may not read, or that can't be
+    read for a reason no wait mends, asked twice, fails the run. Any other
+    answer says nothing about the file: NotReady, and the run waits for it."""
     if f.data is not None or f.unread is not None:
         return f
     try:
@@ -4306,11 +4309,11 @@ def _looked_at(f: _SubtitleFile, *, again: bool = False) -> _SubtitleFile:
     except OSError as e:
         if e.errno in _NO_FILE:
             return replace(f, unread=e.strerror)
-        if e.errno not in _NOT_THERE | _DENIED:
+        if e.errno not in _NOT_THERE | _DENIED | _NO_WAIT_MENDS:
             raise _unreadable(f, e) from e
         if not again:
             return _looked_at(f, again=True)
-        if e.errno in _DENIED:
+        if e.errno not in _NOT_THERE:
             raise PackageError(f"a subtitle file can't be read: {e.strerror}: {f.path}") from e
         log.warning("packager.subtitle_file.not_found", path=str(f.path))
         return replace(f, unread=e.strerror, gone=True)
@@ -4326,9 +4329,10 @@ def _unreadable(f: _SubtitleFile, error: OSError) -> NotReady:
         try:
             _read_subtitle(f)
         except OSError as e:
-            # Not there, or kept from it: the next run's look says what
-            # becomes of the title.
-            return None if e.errno in _NOT_THERE | _NO_FILE | _DENIED else reason
+            # Not there, kept from it, or nothing to wait for: the next run's
+            # look says what becomes of the title.
+            ends = _NOT_THERE | _NO_FILE | _DENIED | _NO_WAIT_MENDS
+            return None if e.errno in ends else reason
         return None
 
     return NotReady(reason, still, moment=True)
