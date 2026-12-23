@@ -86,7 +86,7 @@ from .katalog import (
     ExtraLibrary,
     ItemLibrary,
 )
-from .machine import NotReady, make_below, make_folder
+from .machine import NotReady, make_below, make_beside, make_folder
 from .packager import (
     _SUBTITLE_FILE_MAX_BYTES,
     SENTINEL,
@@ -407,7 +407,8 @@ def restore_original(staging_dir: Path) -> bool:
     True when no original of a run is left in the staging folder — none
     was moved in, it is back, or it went into the record with its version
     — and the note is gone; False, logged, when one is there that can't
-    be put back."""
+    be put back. A folder it came from that is gone is made again, only
+    beside the staged original (machine.make_beside)."""
     note = staging_dir / ORIGINAL_NOTE
     if not os.path.lexists(note):
         return True
@@ -427,7 +428,7 @@ def restore_original(staging_dir: Path) -> bool:
             why = "a file is there"
         else:
             try:
-                came_from.parent.mkdir(parents=True, exist_ok=True)
+                make_beside(staged, came_from.parent)
                 os.rename(staged, came_from)
             except OSError as e:
                 why = str(e)[:200]
@@ -477,13 +478,12 @@ def verify_chain(folder: Path, record: str, dirs: tuple[str, ...] = rec.PACKAGE_
 def place(staged: Path, target: Path) -> bool:
     """Rename a staged folder into the record, in one step, never over
     anything: False when the target is there already, whole or not (the
-    caller says which it may be). Its parent is made as needed, below what
-    the two paths share: with the staged folder gone, nothing is made."""
+    caller says which it may be). Its parent is made as needed, beside the
+    staged folder (machine.make_beside): with that gone, or the share,
+    nothing is made."""
     if os.path.lexists(target):
         return False
-    if not os.path.lexists(staged):
-        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(staged))
-    make_below(Path(os.path.commonpath([staged, target])), target.parent)
+    make_beside(staged, target.parent)
     try:
         os.rename(staged, target)
     except OSError as e:

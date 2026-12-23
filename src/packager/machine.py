@@ -15,7 +15,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from .katalog import Refused, Unavailable, Unrecorded
@@ -96,6 +96,31 @@ def make_below(top: Path, folder: Path) -> None:
             top.mkdir(exist_ok=True)
         except FileNotFoundError as e:       # the folder above went from under it
             raise FolderMissing(e.errno, e.strerror, str(top)) from e
+
+
+def make_beside(held: Path, folder: Path) -> None:
+    """Make `folder`, into which `held` is to be renamed, one level at a time
+    below what the two paths share: only while that holds `held`. Each level
+    is made in the folder opened before it, never by its path, so a share
+    that goes after that look gets nothing made in its empty mount point:
+    what is made is made on the share, or not at all. Raises FolderMissing
+    where it may not be made."""
+    top = Path(os.path.commonpath([held, folder]))
+    at: int | None = None
+    try:
+        at = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+        os.stat(held.relative_to(top), dir_fd=at, follow_symlinks=False)
+        for name in folder.relative_to(top).parts:
+            with suppress(FileExistsError):
+                os.mkdir(name, dir_fd=at)
+            below = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=at)
+            os.close(at)
+            at = below
+    except FileNotFoundError as e:
+        raise FolderMissing(e.errno, e.strerror, str(folder)) from e
+    finally:
+        if at is not None:
+            os.close(at)
 
 
 def _unwritable(folders: Iterable[Path], room: int) -> str | None:
