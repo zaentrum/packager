@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from test_catalog_away import COMPLETE
-from test_completion_at_once import _complete_with, _other_file
+from test_completion_at_once import _copies, _other_file
 from test_interrupted import _went_well
 from test_subtitle_files_away import (
     COPY,
@@ -169,8 +169,21 @@ def test_no_copy_is_placed_into_a_record_that_moved(
         return place(src, dst)
 
     def another() -> None:
-        _complete_with(rig, tmp_path / "second", _other_file(rig))
-        placed.clear()                  # the other run's own
+        """The other run's copy takes a name this run does not want."""
+        draft = tmp_path / "theirs.srt"
+        draft.write_text(OTHER)
+        theirs = pk._SubtitleFile(_other_file(rig), "ger", "", False)
+        entry = library._sidecar_entry(sdir.name, 2, draft, theirs)
+        (sdir / entry["file"].rsplit("/", 1)[1]).write_text(OTHER)
+        doc = json.loads((sdir / records.SOURCE_RECORD).read_text())
+        doc["sidecars"].append(entry)
+        body = rec.json_bytes(doc)
+        (sdir / records.SOURCE_RECORD).write_bytes(body)
+        sums, _ = rec.checksums([
+            rec.record_entry(records.SOURCE_RECORD, body),
+            rec.record_entry(records.PROBE_FILE, (sdir / records.PROBE_FILE).read_bytes()),
+            rec.record_entry("subtitle-2.de.srt", OTHER.encode())])
+        (sdir / library.SUMS).write_bytes(sums)
 
     monkeypatch.setattr(library, "_place_new", counted)
     _after_the_record_is_read(monkeypatch, another)
@@ -289,9 +302,11 @@ def test_a_lock_another_keeps_is_not_waited_for_for_ever(
 
 # ------------------------------------------------- never done over a half record
 
-def _another_completion_between(rig, mp: pytest.MonkeyPatch) -> None:
+def _another_completion_between(rig, mp: pytest.MonkeyPatch, *, ours: bool) -> None:
     """Another run, without the lock, writes its source.json between this run's
-    source.json and checksums: the record ends with its list and our sums."""
+    source.json and checksums: the record ends with its list and our sums. Its
+    list has this run's copy in it where it read the record after that copy was
+    listed (`ours`), else not."""
     sdir = rig.share.source_dir
     replace = os.replace
     done: list[int] = []
@@ -302,25 +317,26 @@ def _another_completion_between(rig, mp: pytest.MonkeyPatch) -> None:
             doc = json.loads((sdir / records.SOURCE_RECORD).read_text())
             second = sdir / "subtitle-2.de.srt"
             second.write_text(OTHER)
-            doc["sidecars"].append({
-                **doc["sidecars"][-1], "file": f"{doc['sidecars'][-1]['file']}"
-                .replace("subtitle-1.en.srt", second.name),
-                "sha256": rec.sha_bytes(OTHER.encode())})
+            entry = {**doc["sidecars"][-1], "file": f"{doc['sidecars'][-1]['file']}"
+                     .replace("subtitle-1.en.srt", second.name),
+                     "sha256": rec.sha_bytes(OTHER.encode())}
+            doc["sidecars"] = [*(doc["sidecars"] if ours else []), entry]
             (sdir / records.SOURCE_RECORD).write_bytes(rec.json_bytes(doc))
         return replace(src, dst, *args, **kwargs)
 
     mp.setattr(os, "replace", replaced)
 
 
+@pytest.mark.parametrize("ours", [True, False], ids=["with-our-copy", "without-our-copy"])
 @pytest.mark.parametrize("job", REUSING)
 def test_a_record_two_completions_mixed_is_mended(
-    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    job: str, ours: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rig = _short(job, tmp_path, monkeypatch)
-    _another_completion_between(rig, monkeypatch)
+    _another_completion_between(rig, monkeypatch, ours=ours)
     rig.run()
     _went_well(rig)
-    assert _source_is_whole(rig.share.source_dir) == [COPY, "subtitle-2.de.srt"]
+    assert sorted(_copies(rig).values()) == sorted([rig.share.srt.read_bytes(), OTHER.encode()])
 
 
 @pytest.mark.parametrize("damage", ["a copy changed", "a copy gone", "the probe changed",
