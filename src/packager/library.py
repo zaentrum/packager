@@ -60,13 +60,16 @@ that died. A staging folder that holds an original is never removed.
 from __future__ import annotations
 
 import errno
+import fcntl
 import json
 import os
 import shutil
 import socket
+import stat
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -93,6 +96,7 @@ from .packager import (
     PackageError,
     PackageOptions,
     StereoLoudness,
+    _blame,
     _looked_at,
     _read_subtitle,
     _remove,
@@ -811,16 +815,77 @@ def _source_into_the_record(
 ) -> None:
     """A source record staged now is renamed into sources/<sourceId>/ (an
     unfinished one there fails the run). The one in place gets what it lacks:
-    the copies, never over a file, then source.json, then the checksums. A
-    run that dies in between leaves what the next one finishes (_completion).
+    the copies, never over a file (_place_new), then source.json, then the
+    checksums. A run that dies in between leaves what the next one finishes
+    (_completion).
 
-    Another run may write the same record. _Moved, and the caller starts
-    again, where there is a record in the staged one's place, where the one
-    in place is no longer as this run read it, where a copy's name has other
-    bytes by now, or where the record is not this run's once written, with
-    every copy it adds. A copy this run put there and no list names is taken
-    out again first, so that the record stays whole whether or not the run
-    can start again."""
+    Another run may write the same record: one at a time where the storage
+    locks (_locked), and since it may not, the record is read again once
+    written, and also by a run with nothing to add. _Moved, and the caller
+    starts again, where there is a record in the staged one's place, where
+    the one in place is no longer as this run read it, where a copy's name
+    has other bytes by now, or where the record is not this run's, or not
+    whole, once written; checksums that ended over another's source.json are
+    written again first (_mend). A record that stays not whole fails the run,
+    which names what of it. A copy this run put there and no list names is
+    taken out again (_take_out), whatever error ends the run."""
+    with _locked(Path(lib.source.record_dir), staging.parent):
+        _write_the_source(item, lib, staging, source)
+
+
+# What a storage says that locks no file, and the refusals this process has
+# met, each logged once.
+_NO_LOCKS = frozenset({errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS})
+_lock_refused: list[int] = []
+# How long a run waits for another's lock before it goes on without.
+_LOCK_SECONDS = 120.0
+
+
+def _waits(_sdir: Path) -> None:
+    time.sleep(1)
+
+
+@contextmanager
+def _locked(sdir: Path, staging_root: Path) -> Iterator[None]:
+    """One writer of a source record at a time, by a lock on a file in the
+    work tree every run of the title shares, <staging>/.source-<sourceId>.lock,
+    which stays there; the kernel lets the lock go with its run. Not in the
+    title's record: that holds only what the library's checker knows. A help
+    and no more: a share may ignore it, or refuse it, and a run that another
+    keeps waiting for _LOCK_SECONDS goes on without."""
+    path = staging_root / f".source-{sdir.name}.lock"
+    held: int | None = None
+    try:
+        try:
+            held = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+            deadline = time.monotonic() + _LOCK_SECONDS
+            while True:
+                try:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        log.warning("packager.library.lock_kept", path=str(path),
+                                    seconds=_LOCK_SECONDS)
+                        break
+                    _waits(sdir)
+        except OSError as e:
+            if e.errno not in _NO_LOCKS:
+                _blame("the source record's lock can't be taken", e.strerror or "", path)
+                raise
+            if e.errno not in _lock_refused:
+                _lock_refused.append(e.errno)
+                log.warning("packager.library.no_lock", path=str(path), why=e.strerror)
+        yield
+    finally:
+        if held is not None:
+            os.close(held)
+
+
+def _write_the_source(
+    item: ClaimedItem, lib: ItemLibrary, staging: Path, source: _Source,
+) -> None:
+    """_source_into_the_record, under its lock."""
     sdir, staged = Path(lib.source.record_dir), staging / "source"
     sid = lib.source.source_id
     if source.new:
@@ -829,8 +894,10 @@ def _source_into_the_record(
                 raise PackageError(_unfinished(lib))
             log.info("packager.library.source_there", item_id=item.id, source_id=sid)
             raise _Moved(f"sources/{sid} was recorded by another run")
+        _must_be_whole(sdir)
         return
     if not source.completes:
+        _must_be_whole(sdir)
         return
 
     def unmoved() -> None:
@@ -844,49 +911,183 @@ def _source_into_the_record(
         for name in source.added:
             there = _digest_at(sdir / name)
             if there is None:
-                os.rename(staged / name, sdir / name)
-                put.append(name)
-            elif there != digests[name]:          # else a run that died put it there
+                if _place_new(staged / name, sdir / name):
+                    put.append(name)
+                    continue
+                there = _digest_at(sdir / name)
+            if there != digests[name]:            # else a run that died put it there
                 raise _Moved(f"sources/{sid} got another {name} while it was completed")
         unmoved()                 # again: the copies take their time on a share
         mine = (staged / records.SOURCE_RECORD).read_bytes(), (staged / SUMS).read_bytes()
         os.replace(staged / records.SOURCE_RECORD, sdir / records.SOURCE_RECORD)
         os.replace(staged / SUMS, sdir / SUMS)
-        if _as_it_is(sdir) != mine or any(_digest_at(sdir / n) != d for n, d in digests.items()):
+        if _as_it_is(sdir) != mine or _source_fault(sdir) is not None:
+            _mend(sdir, staged, mine)
             raise _Moved(f"sources/{sid} changed while it was completed")
-    except _Moved:
+    except Exception:            # a run that is killed takes nothing out: the next one does
         _take_out(sdir, {name: digests[name] for name in put})
         raise
     log.info("packager.library.source_completed", item_id=item.id,
              source_id=sid, added=list(source.added) or None)
 
 
+# What a storage says that makes no hard link.
+_NO_LINKS = frozenset({errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS,
+                       errno.EMLINK, errno.EXDEV})
+
+
+def _place_new(src: Path, dst: Path) -> bool:
+    """`src` at `dst`, never over a file there: a hard link, which is made
+    only where nothing is; where the storage has none, a file created as a
+    new one only (O_EXCL), its bytes read back. False where something is
+    there."""
+    try:
+        os.link(src, dst)
+    except FileExistsError:
+        return False
+    except OSError as e:
+        if e.errno not in _NO_LINKS:
+            raise
+    else:
+        return True
+    data = src.read_bytes()
+    try:
+        out = open(dst, "xb")
+    except FileExistsError:
+        return False
+    try:
+        with out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        if dst.read_bytes() != data:
+            raise PackageError(f"{dst.name} of a source record holds not the bytes written to it")
+    except BaseException:
+        with suppress(OSError):
+            dst.unlink()                        # this run made it
+        raise
+    return True
+
+
 def _take_out(sdir: Path, copies: dict[str, str]) -> None:
-    """Remove the copies a run put into a source record that moved under it:
-    those of them that are still its bytes and that source.json doesn't
-    name."""
-    if not copies:
-        return
-    doc = json.loads((sdir / records.SOURCE_RECORD).read_text())
-    named = {str(e.get("file") or "").rsplit("/", 1)[-1] for e in doc.get("sidecars") or []}
+    """Remove the copies a run put into a source record that no list names:
+    each only where source.json, read again right before, does not name it
+    and it is still this run's bytes. Where that can't be told it stays, and
+    the log names it."""
     for name, digest in copies.items():
-        if name not in named and _digest_at(sdir / name) == digest:
-            (sdir / name).unlink()
+        try:
+            doc = json.loads((sdir / records.SOURCE_RECORD).read_bytes())
+            if name in {str(e.get("file") or "").rsplit("/", 1)[-1]
+                        for e in doc.get("sidecars") or []}:
+                continue
+            if _digest_at(sdir / name) == digest:
+                (sdir / name).unlink()
+                continue
+            why = "not this run's bytes"
+        except (OSError, ValueError, AttributeError, NotReady, PackageError) as e:
+            why = str(e)
+        log.warning("packager.library.copy_left", path=str(sdir / name), why=why)
+
+
+def _source_fault(sdir: Path) -> str | None:
+    """What of a source record is not whole: checksums.sha256 lists
+    source.json and every copy it names, and every file it lists is there
+    with the bytes it says. None where the record is whole. A storage that
+    can't say is waited for."""
+    try:
+        listed, bad = rec.read_sums(str(sdir / SUMS))
+        doc = json.loads((sdir / records.SOURCE_RECORD).read_bytes())
+    except FileNotFoundError as e:
+        return f"{Path(e.filename).name} is not there"
+    except ValueError:
+        return f"{records.SOURCE_RECORD} is no record"
+    except OSError as e:
+        _blame("the source record can't be read", e.strerror or "",
+               sdir / records.SOURCE_RECORD, sdir / SUMS)
+        raise
+    if bad:
+        return f"{SUMS} has a line that names no file"
+    named = {records.SOURCE_RECORD, *_named_copies(sdir, doc)}
+    if unlisted := sorted(named - listed.keys()):
+        return f"{SUMS} does not list {unlisted[0]}"
+    for name, digest in sorted(listed.items()):
+        there = _digest_at(sdir / name)
+        if there is None:
+            return f"{name} is not there"
+        if there != f"sha256:{digest}":
+            return f"{name} has other bytes than {SUMS} says"
+    return None
+
+
+def _named_copies(sdir: Path, doc: Any) -> dict[str, str]:
+    """The files in its own folder a source.json names, each with the digest
+    it gives it."""
+    prefix = f"sources/{sdir.name}/"
+    entries = doc.get("sidecars") if isinstance(doc, dict) else None
+    return {e["file"].removeprefix(prefix): str(e.get("sha256") or "")
+            for e in entries or []
+            if isinstance(e, dict) and str(e.get("file") or "").startswith(prefix)}
+
+
+def _must_be_whole(sdir: Path) -> None:
+    if (fault := _source_fault(sdir)) is not None:
+        raise _Moved(f"sources/{sdir.name} is not whole: {fault}")
+
+
+def _mend(sdir: Path, staged: Path, mine: tuple[bytes, bytes]) -> None:
+    """checksums.sha256 written again over the source.json in place, for a
+    record that is not whole while one of those two is this run's: two runs
+    wrote at once, and the checksums of one ended over the source.json of the
+    other. Only where every copy that source.json names, and the probe, is
+    there with the bytes it and the checksums say."""
+    if _source_fault(sdir) is None:
+        return
+    body, sums = _as_it_is(sdir)
+    if body != mine[0] and sums != mine[1]:
+        return                                  # another's, both: it reads them itself
+    try:
+        probe = rec.read_sums(str(sdir / SUMS))[0].get(records.PROBE_FILE)
+    except OSError as e:
+        _blame("the source record can't be read", e.strerror or "", sdir / SUMS)
+        raise
+    try:
+        want = {records.PROBE_FILE: f"sha256:{probe}", **_named_copies(sdir, json.loads(body))}
+    except ValueError:
+        return
+    if any(_digest_at(sdir / name) != digest for name, digest in want.items()):
+        return
+    again, _ = rec.checksums([
+        rec.record_entry(records.SOURCE_RECORD, body),
+        *((name, digest.removeprefix("sha256:"), 0) for name, digest in want.items()),
+    ])
+    (staged / SUMS).write_bytes(again)
+    os.replace(staged / SUMS, sdir / SUMS)
+    log.warning("packager.library.source_mended", path=str(sdir))
 
 
 def _as_it_is(sdir: Path) -> tuple[bytes, bytes]:
     """A source record's source.json and checksums.sha256, their bytes."""
-    return (sdir / records.SOURCE_RECORD).read_bytes(), (sdir / SUMS).read_bytes()
+    try:
+        return (sdir / records.SOURCE_RECORD).read_bytes(), (sdir / SUMS).read_bytes()
+    except OSError as e:
+        _blame("the source record can't be read", e.strerror or "",
+               sdir / records.SOURCE_RECORD, sdir / SUMS)
+        raise
 
 
 def _digest_at(path: Path) -> str | None:
     """The digest of the file at a path; None where nothing is there, and ""
-    where what is there is no file."""
-    if not os.path.lexists(path):
+    where what is there is no file. A look or a read that fails is neither: a
+    storage that fails is waited for, and nothing is said of the file."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return ""
+        return rec.sha_file(str(path))
+    except (FileNotFoundError, NotADirectoryError):
         return None
-    if path.is_symlink() or not path.is_file():
-        return ""
-    return rec.sha_file(str(path))
+    except OSError as e:
+        _blame(f"{path.name} of a source record can't be read", e.strerror or "", path)
+        raise
 
 
 def _again_while_moved(item: ClaimedItem, staging: Path, attempt: Callable[[], Placed]) -> Placed:
@@ -1005,6 +1206,7 @@ def _add_package(
             raise PackageError(f"the staged package is not whole: {problem}")
         if gone():
             raise TitleGone(item.id)
+        _done_over_a_whole_record(vid, sdir)
         note_missing(staging, built.missing, built.lacks)
         _add_into(vstage, vdir, version, _package_parts(vstage))
     except Exception:
@@ -1242,6 +1444,9 @@ def _recorded_source(sdir: Path, source_id: str) -> tuple[dict[str, Any], list[S
     try:
         doc = json.loads((sdir / records.SOURCE_RECORD).read_text())
     except (OSError, ValueError) as e:
+        if isinstance(e, OSError):              # a storage that fails says nothing of it
+            _blame(f"sources/{source_id} can't be read", e.strerror or "",
+                   sdir / records.SOURCE_RECORD)
         raise PackageError(f"sources/{source_id} is recorded, but its source.json can't be "
                            f"read: {e}") from e
     if not isinstance(doc, dict) or doc.get("sourceId") != source_id:
@@ -1274,7 +1479,11 @@ def _completion(folder: Path, lib: ItemLibrary, files: list[_SubtitleFile]) -> _
     data = read[0]
     if json.loads(data) != record:
         raise _Moved(f"sources/{sid} changed while it was read")
-    listed, bad = rec.read_sums(str(sdir / SUMS))
+    try:
+        listed, bad = rec.read_sums(str(sdir / SUMS))
+    except OSError as e:
+        _blame(f"sources/{sid} can't be read", e.strerror or "", sdir / SUMS)
+        raise
     said = listed.get(records.SOURCE_RECORD)
     sidecars = list(record.get("sidecars") or [])
     holds = not bad and said == rec.sha_bytes(data).removeprefix("sha256:")
@@ -1433,6 +1642,19 @@ def _handover(
     return out
 
 
+def _done_over_a_whole_record(version_id: str, sdir: Path) -> None:
+    """Before a version in place already is said to be done: its source
+    record is whole. Looked at again a few times, since another run may be
+    between its two lists."""
+    for _ in range(_COMPLETIONS - 1):
+        if _source_fault(sdir) is None:
+            return
+        _waits(sdir)
+    if (fault := _source_fault(sdir)) is not None:
+        raise PackageError(f"versions/{version_id} is there, but its source sources/{sdir.name} "
+                           f"is not whole: {fault}")
+
+
 def _version_there(item: ClaimedItem, files: list[_SubtitleFile]) -> Placed:
     """The version folder in place already: reported again as it is when
     it is whole and this version's, with the original a run renamed into
@@ -1457,6 +1679,7 @@ def _version_there(item: ClaimedItem, files: list[_SubtitleFile]) -> Placed:
     if not (sdir / SUMS).is_file():
         raise PackageError(f"versions/{vid} is there, but its source sources/{sid} is not")
     _source, copies = _recorded_source(sdir, sid)
+    _done_over_a_whole_record(vid, sdir)
     log.info("packager.library.reported_again", item_id=item.id, version_id=vid,
              package_id=package.get("packageId"))
     return Placed(vdir, body, package, _handover(files, package, copies, sid), reported_again=True,
@@ -1617,6 +1840,7 @@ def _taken_in_there(item: ClaimedItem) -> Placed:
                            f"version folder is never written over")
     if not (Path(lib.source.record_dir) / SUMS).is_file():
         raise PackageError(f"versions/{vid} is there, but its source sources/{sid} is not")
+    _done_over_a_whole_record(vid, Path(lib.source.record_dir))
     log.info("packager.library.reported_again", item_id=item.id, version_id=vid, taken_in=True)
     return Placed(vdir, None, None, [], reported_again=True, original=original)
 

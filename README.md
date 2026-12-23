@@ -342,12 +342,15 @@ bytes it read then. No package is made without a file unsaid:
 - **It can't be read** (a stale handle, an I/O error, a timeout, a host
   that is down): the event waits ("When the packager can't work"), and
   `packager.not_ready` names the file. One that reads in the wait and not
-  in the run fails the step the fourth time.
+  in the run fails the step the fourth time. While the original can be read,
+  such a file is waited for 10 minutes (20 looks); then the step fails and
+  names it, and the next title goes on. With the original unreadable too it
+  is the storage, and the wait has no end.
 - **The packager may not read it** (`EACCES`, `EPERM`): it is looked at a
-  second time, then the step fails with `a subtitle file can't be read:
-  <why>: <path>`. No wait mends a setting, and the next title goes on. So
-  for an error no wait mends: `EINVAL`, `EILSEQ`, `EOVERFLOW`, `EFBIG`,
-  `EBADMSG`, `ENOSYS`, `ENOTSUP`.
+  second time, 30 s later, then the step fails with `a subtitle file can't
+  be read: <why>: <path>`. No wait mends a setting, and the next title goes
+  on. So for an error no wait mends: `EINVAL`, `EILSEQ`, `EOVERFLOW`,
+  `EFBIG`, `EBADMSG`, `ENOSYS`, `ENOTSUP`.
 - **It is not there:** it is looked for a second time, then the title is
   packaged without it, and the `done` step's details end with
   `subs_missing=<name>,<name>`.
@@ -1031,20 +1034,15 @@ that lacks a copy gets more (step 6). A run:
    `.complete` with `sha256:<hex of package.json>`; then checks that the
    package is whole (as above) and that the chain holds;
 6. renames `source/` into `sources/<sourceId>/` (one there with its
-   checksums stays as it is, or gets what it lacked: the copies, never
-   over a file, then `source.json`, then `checksums.sha256`, and a run
-   that dies between the last two leaves what the next one finishes; one
-   there without checksums fails the run, and so does one that lacks a
-   copy and fails them — `source.json` against its line, and every other
-   file they list against its own), then,
+   checksums stays as it is, or gets what it lacked: the copies, then
+   `source.json`, then `checksums.sha256`, and a run that dies between the
+   last two leaves what the next one finishes; one there without checksums
+   fails the run, and so does one that lacks a copy and fails them —
+   `source.json` against its line, and every other file they list against
+   its own), then,
    for an establish or a takein, the original into `version/`, last, then
-   `version/` into `versions/<versionId>/`. Another run may write the same
-   source record: where it is there by then, or no longer as this run read
-   it — before the renames, or after them — the run takes out the copies it
-   put there that no list names, reads it again, with steps 3 to 5 after it,
-   and after four tries fails. No lock is taken: two runs whose renames fall
-   together can leave a record that fails its checksums, which the next run
-   that needs to add to it says;
+   `version/` into `versions/<versionId>/` ("A source record that two runs
+   write", below);
 7. hands the version to the catalog (`POST /api/items/{id}/packaging-complete`
    with `layout: v2`: the version and package ids, `versionDir`, the
    `.complete` value, `package.json` as written, the source id, the
@@ -1059,7 +1057,36 @@ that lacks a copy gets more (step 6). A run:
 
 A version that is whole and there already — a run whose handover was lost —
 is reported again as it is. It needs no subtitle file: one that can't be
-read by then is neither waited for nor fails the run.
+read by then is neither waited for nor fails the run. Its source record has
+to be whole, looked at four times a second apart.
+
+**A source record that two runs write.** What holds it:
+
+- **No file is written over.** A copy is placed with a hard link, which is
+  made only where nothing is; where the storage has none, as a new file only
+  (`O_EXCL`), read back and compared. A look that fails with anything but
+  "not there" is no free name: a storage that fails is waited for.
+- **A lock**, `<staging>/.source-<sourceId>.lock` (`flock`), in the work
+  tree and not in the title's record, held while the record is written; the
+  file stays there. It is a help, not the guarantee: a share
+  may ignore it. One that refuses it (`ENOLCK`, `EOPNOTSUPP`, `ENOSYS`) is
+  written to without (`packager.library.no_lock`, once), and so is one that
+  another run keeps locked for two minutes.
+- **The record is read again**: `checksums.sha256` lists `source.json` and
+  every copy it names, and each listed file has those bytes. Read once it is
+  written, and by a run with nothing to add. Where this run's `source.json`
+  or checksums stand beside another's, and every copy is there as named, the
+  checksums are written again. A record that is not whole, or is no longer
+  as this run read it, is read again with steps 3 to 5 after it, and after
+  four tries the step fails and names the file. It is never `done` over such
+  a record.
+- **A copy no list names** that this run put there is taken out again,
+  whatever error ended the run, `source.json` read again right before. One that
+  can't be told to be this run's stays (`packager.library.copy_left`).
+
+Without the lock one case is left: a run that dies between writing its
+checksums over another's `source.json` and reading them again leaves a record
+that fails them. The next run that reads it says so and fails.
 
 A **takein** writes steps 1, 3, 4 and 6 only, and hands over the version
 with `takenIn: true` and no package (no `packageId`, `complete` or
