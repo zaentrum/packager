@@ -1100,9 +1100,19 @@ in it too, which are an add's subtitle files.
   whatever error ended the run, `source.json` read again right before. One that
   can't be told to be this run's stays (`packager.library.copy_left`).
 
-Without the lock one case is left: a run that dies between writing its
-checksums over another's `source.json` and reading them again leaves a record
-that fails them. The next run that reads it says so and fails.
+Without the lock some timings are still left that no read afterwards can
+catch:
+
+- A run writes its `source.json` over another's after that one has read the
+  record again and said `done`: the other's copy is then one no list names.
+- With three runs, more rarely: a copy `source.json` names has been taken out
+  by another run.
+- A run dies between writing its checksums over another's `source.json` and
+  reading them again: the record fails them.
+
+A later run says so and fails where the record fails its checksums or lacks a
+file they list; a copy no list names it does not see (the library's checker
+does).
 
 A **takein** writes steps 1, 3, 4 and 6 only, and hands over the version
 with `takenIn: true` and no package (no `packageId`, `complete` or
