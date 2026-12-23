@@ -13,10 +13,12 @@ from __future__ import annotations
 import errno
 import os
 import shutil
+import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 from .katalog import Refused, Unavailable, Unrecorded
 
@@ -83,6 +85,50 @@ def storage_fails(path: Path) -> str | None:
     except OSError as e:
         return f"{e.strerror}: {path}" if e.errno in STORAGE_ERRNOS else None
     return None
+
+
+# What a tool says when a read of its own failed: the storage's words, and what
+# ffmpeg says where it goes on after one and may end well with a part.
+_READ_FAILED = (*STORAGE_WORDS, "Read error", "incomplete attachment")
+# The lines in which a tool repeats what a file is called and says of itself.
+_OF_THE_FILE = (" ", "\t", "Input #", "Output #")
+
+
+def _text(said: object) -> str:
+    return said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said or "")
+
+
+def run_tool(args: list[str], *, reads: Iterable[Path] = (),
+             **kwargs: Any) -> subprocess.CompletedProcess:
+    """subprocess.run(args, **kwargs), with the whole of what the tool says on
+    stderr judged, whatever the run ends with: every run of a tool that reads a
+    file is made here. One that says a read or a write of its failed raises
+    NotReady, and nothing of the run is kept. `reads` are the files it reads:
+    the wait goes on while one of them can't be read here either. mkvtoolnix
+    says its errors on stdout, in lines of their own."""
+    def judge(out: object, err: object) -> None:
+        said = _text(err).splitlines()
+        if Path(args[0]).name.startswith("mkv"):
+            said += [line for line in _text(out).splitlines()
+                     if line.startswith(("Error:", "Warning:"))]
+        why = next((line.strip()[-300:] for line in said
+                    if not line.startswith(_OF_THE_FILE)
+                    and any(words in line for words in _READ_FAILED)), None)
+        if why is None:
+            return
+
+        def still() -> str | None:
+            return next((now for p in reads if (now := storage_fails(p))), None)
+
+        raise NotReady(f"{Path(args[0]).name}: {why}", still, moment=True)
+
+    try:
+        result = subprocess.run(args, **kwargs)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        judge(e.stdout, e.stderr)
+        raise
+    judge(getattr(result, "stdout", None), getattr(result, "stderr", None))
+    return result
 
 
 class FolderMissing(FileNotFoundError):

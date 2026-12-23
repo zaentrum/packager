@@ -17,6 +17,8 @@ written, and in which order, is library.py's business."""
 from __future__ import annotations
 
 import copy
+import json
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,7 @@ import structlog
 
 from . import libv2_records as rec
 from .katalog import ExtraLibrary, ItemLibrary
+from .machine import run_tool
 from .packager import (
     Built,
     PackageError,
@@ -54,12 +57,27 @@ class OriginalProbe:
     heads: dict[int, bytes] = field(default_factory=dict)
 
 
+def _probe_verbatim(path: Path) -> Any:
+    """The record logic's probe of the file at `path`, made as it makes it
+    (libv2_records.FFPROBE_ARGS) but for what ffprobe says on stderr, which
+    run_tool judges: it ends well on a file the storage fails in part. None
+    where ffprobe fails."""
+    args = ["error" if a == "quiet" else a for a in rec.FFPROBE_ARGS]
+    try:
+        out = run_tool(["ffprobe", *args, str(path)], reads=(path,), capture_output=True,
+                       stdin=subprocess.DEVNULL, timeout=300)
+        return json.loads(out.stdout) if out.returncode == 0 and out.stdout else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def probe_original(path: Path) -> OriginalProbe:
     """Probe an original for its record. Raises PackageError when ffprobe
     can't read it, and when ffmpeg gives none of the first bytes of an
     attachment in time (libv2_records.AttachmentTimeout): a record written
-    once is never written without the probe that describes its file."""
-    raw = rec.ffprobe(str(path))
+    once is never written without the probe that describes its file. A read
+    that failed is waited for (NotReady)."""
+    raw = _probe_verbatim(path)
     if not isinstance(raw, dict):
         raise PackageError(f"ffprobe can't read the original {path.name}, so it gets no record")
     try:

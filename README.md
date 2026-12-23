@@ -360,6 +360,15 @@ fails is not "there is none":
 - A storage that fails it — the tool's words say so, or the packager's own
   look at the file does — is waited for, as for a subtitle file above, and so
   is no memory. No room to write, or no right to, fails the step.
+- A tool may end with exit 0 and say on stderr that a read of its own failed
+  (`Read error`, `Input/output error`, `incomplete attachment`, …). So every
+  run of a tool that reads a media file is judged by the whole of what it
+  says, however it ends, and nothing of such a run is kept: the event waits.
+  One that reads in the wait and says the same in the run fails the step the
+  fourth time. Two looks are not judged: at the first bytes of the
+  attachments, for the source record, and the probes of the tools' versions.
+  The `done` message's `source` block leaves out what such a probe can't
+  give, rather than wait.
 - A tool that fails for the file's sake is run a second time. Where it fails
   again, HDR10 data fails the step (`the original's HDR10 metadata can't be
   read: …`); fonts and subtitles are left out and named.

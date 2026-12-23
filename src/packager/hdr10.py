@@ -39,9 +39,9 @@ from typing import Any
 
 import structlog
 
-from .machine import STORAGE_WORDS
+from .machine import run_tool
 
-log = structlog.get_logger(__name__)
+log =structlog.get_logger(__name__)
 
 # ffprobe's names of the two side data types.
 MASTERING = "Mastering display metadata"
@@ -165,14 +165,13 @@ def from_side_data(entries: list[dict[str, Any]] | None, found_in: str = "stream
 
 
 def _probe(args: list[str]) -> dict[str, Any]:
-    """What ffprobe says to `args`. Raises where it fails (OSError,
-    ValueError, SubprocessError), also where it ends well and says that the
-    storage failed it: what it did not read is not "there is none"."""
-    out = subprocess.run(["ffprobe", "-v", "error", "-of", "json", *args],
-                         capture_output=True, text=True, errors="replace", check=True,
-                         stdin=subprocess.DEVNULL, timeout=_PROBE_TIMEOUT)
-    if any(words in (out.stderr or "") for words in STORAGE_WORDS):
-        raise subprocess.CalledProcessError(out.returncode, out.args, out.stdout, out.stderr)
+    """What ffprobe says to `args`, the file the last of them. Raises where it
+    fails (OSError, ValueError, SubprocessError), and NotReady where it says
+    that a read failed (run_tool): what it did not read is not "there is
+    none"."""
+    out = run_tool(["ffprobe", "-v", "error", "-of", "json", *args], reads=(Path(args[-1]),),
+                   capture_output=True, text=True, errors="replace", check=True,
+                   stdin=subprocess.DEVNULL, timeout=_PROBE_TIMEOUT)
     data = json.loads(out.stdout)
     if not isinstance(data, dict):
         raise ValueError("ffprobe answered no object")

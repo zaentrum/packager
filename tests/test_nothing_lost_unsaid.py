@@ -33,7 +33,7 @@ from test_hdr10 import (
 from test_interrupted import _went_well
 from test_subtitle_files_away import _has_the_subtitle, _looks, _package, _rig, _said
 
-from packager import hdr10
+from packager import hdr10, machine
 from packager import packager as pk
 from packager.machine import NotReady
 from packager.renditions import PackageInputs, VideoInput
@@ -62,7 +62,8 @@ def _until_waited(rig: Rig, mp: pytest.MonkeyPatch) -> list[str]:
     waited WAITS times."""
     away = [EIO]
     rig.broker.stop.on_wait = lambda waits: away.clear() if waits == WAITS else None
-    mp.setattr(pk, "storage_fails", lambda _path: away[0] if away else None, raising=False)
+    for looks in (pk, machine):         # machine.run_tool looks for itself
+        mp.setattr(looks, "storage_fails", lambda _path: away[0] if away else None, raising=False)
     return away
 
 

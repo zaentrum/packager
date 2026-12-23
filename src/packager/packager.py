@@ -84,7 +84,7 @@ import structlog
 from . import hdr10, hls, regions
 from . import libv2_records as rec
 from .fonts import font_format, font_names
-from .machine import STORAGE_WORDS, NotReady, make_below, make_folder, storage_fails
+from .machine import STORAGE_WORDS, NotReady, make_below, make_folder, run_tool, storage_fails
 from .renditions import (
     PACKAGE_EXTRA,
     REENCODE,
@@ -1298,7 +1298,7 @@ def _write_failed(out_root: Path, error: Exception) -> None:
 
 
 def _ffprobe(path: Path) -> _Probe:
-    out = subprocess.run(
+    out = run_tool(
         [
             "ffprobe",
             "-v", "error",
@@ -1307,6 +1307,7 @@ def _ffprobe(path: Path) -> _Probe:
             "-show_streams",
             str(path),
         ],
+        reads=(path,),
         capture_output=True,
         check=True,
         text=True,
@@ -1347,10 +1348,12 @@ def probe_source(path: Path) -> dict[str, Any]:
     the transcoder's renditions.json source block: ffprobe's codec name
     and the picture's coded size (`codec`, `width`, `height`), the
     container's duration and overall bit rate (`durationMs`, `bitRate`).
-    What ffprobe can't tell is left out; {} when the file can't be probed."""
+    What ffprobe can't tell is left out; {} when the file can't be probed, or
+    not read: the package is in its place by then, and a wait would build it
+    again."""
     try:
         probe = _ffprobe(path)
-    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+    except (OSError, ValueError, subprocess.CalledProcessError, NotReady) as e:
         log.warning("packager.source_probe_failed", path=str(path), error=str(e)[:200])
         return {}
     out: dict[str, Any] = {}
@@ -2019,8 +2022,8 @@ def _measure_loudness(path: Path, filters: str = "", *, true_peak: bool = False,
             *_SIGNAL_INPUT, "-i", str(path), "-map", "0:a:0",
             "-af", f"{filters},{meter}" if filters else meter, "-f", "null", "-"]
     try:
-        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
+        result = run_tool(args, reads=(path,), capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         log.warning("packager.loudness.failed", path=str(path), error=str(e)[:200])
         return None
@@ -2091,8 +2094,8 @@ def _lift_makeup(signal: Path, gain: float, level: float, retime: bool = False,
             "-filter_complex", graph, "-map", "[m0]", "-f", "null", "-", "-map", "[m1]",
             "-f", "null", "-"]
     try:
-        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
+        result = run_tool(args, reads=(signal,), capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         log.warning("packager.loudness.failed", path=str(signal), error=str(e)[:200])
         return None
@@ -2143,11 +2146,11 @@ def _audio_timing(path: Path, stream: str) -> dict[str, Any] | None:
     """An audio stream's timing as ffprobe reads it from its container: its
     time base, first timestamp, length and packets."""
     try:
-        out = subprocess.run(
+        out = run_tool(
             ["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
              "stream=time_base,start_pts,duration_ts,nb_frames", "-of", "json", str(path)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
-            stdin=subprocess.DEVNULL, timeout=120)
+            reads=(path,), capture_output=True, text=True, encoding="utf-8", errors="replace",
+            check=True, stdin=subprocess.DEVNULL, timeout=120)
         streams = json.loads(out.stdout).get("streams") or []
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -2203,6 +2206,8 @@ def _lift_stereo(probe: _Probe, signals: dict[int, Path], transmuxed: Path,
         try:
             done = _lift_one(i, probe.audio[i], signal, transmuxed, target, timeout=timeout,
                              lead=lead)
+        except NotReady:        # a failing storage is waited for, not a lift's doing
+            raise
         except Exception as e:  # a failed lift costs its track the lift, never the package
             log.warning("packager.stereo.lift_failed", track=i,
                         error=f"{type(e).__name__}: {e}"[:300])
@@ -2664,9 +2669,9 @@ def _head_copy_off(made: Path, probe: _Probe) -> str | None:
     sees a copy cut short or retimed, not one of the right length that
     doesn't decode."""
     try:
-        out = subprocess.run(
+        out = run_tool(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=duration", "-of", "json", str(made)],
+             "stream=duration", "-of", "json", str(made)], reads=(made,),
             capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL, timeout=120)
         streams = json.loads(out.stdout).get("streams") or []
     except (OSError, ValueError, subprocess.SubprocessError) as e:
@@ -2753,6 +2758,8 @@ def _whole_record_input(path: Path, stream_index: int | None, tmpdir: Path,
     url = f"concat:{head}|subfile,,start,{rest},end,0,,:{source}"
     try:
         differ = _first_packets_differ(source, url)
+    except NotReady:                    # a failing storage is waited for, not the proof's doing
+        raise
     except Exception as e:              # nothing in the proof fails a package: not proven
         differ = f"the proof failed: {type(e).__name__}: {str(e)[:160]}"
     if differ is not None:
@@ -2771,13 +2778,13 @@ def _first_packets_differ(source: str, url: str) -> str | None:
     only through the SeekHead the head makes a Void."""
     def first(url: str) -> list[tuple[Any, ...]] | None:
         try:
-            out = subprocess.run(
+            out = run_tool(
                 ["ffprobe", "-v", "error", "-read_intervals", f"%+#{_PROOF_PACKETS + 8}",
                  "-show_entries", "packet=stream_index,pts_time,size,data_hash:stream=index"
                  ":stream_disposition=attached_pic", "-show_data_hash", "md5", "-of", "json",
                  url],
-                capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL,
-                timeout=120)
+                reads=(Path(source),), capture_output=True, text=True, check=True,
+                stdin=subprocess.DEVNULL, timeout=120)
             got = json.loads(out.stdout)
         except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
             return None
@@ -2802,12 +2809,13 @@ def _whole_hvcc(path: Path, stream_index: int | None, out: Path) -> bytes | None
     """The hvcC FFmpeg's MP4 muxer builds from the first packet's parameter
     sets (that packet copied through Annex B); None where it holds none."""
     try:
-        subprocess.run(
+        run_tool(
             ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", str(path),
              "-map", f"0:{stream_index}" if stream_index is not None else "0:v:0",
              "-c:v", "copy", "-bsf:v", "hevc_mp4toannexb", "-tag:v", "hvc1", "-frames:v", "1",
              "-an", "-sn", "-dn", "-f", "mp4", str(out)],
-            capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=120)
+            reads=(path,), capture_output=True, check=True, stdin=subprocess.DEVNULL,
+            timeout=120)
         record = _codec_private(out, 0)
     except (OSError, subprocess.SubprocessError) as e:
         log.warning("packager.hevc.record_failed", path=str(path), error=str(e)[:200])
@@ -2964,11 +2972,11 @@ def _codec_private(path: Path, stream_index: int | None) -> bytes | None:
     record), as ffprobe dumps it; None without one, or when it can't be
     read."""
     try:
-        out = subprocess.run(
+        out = run_tool(
             ["ffprobe", "-v", "error", "-select_streams",
              str(stream_index) if stream_index is not None else "v:0",
              "-show_entries", "stream=extradata_size,extradata", "-show_data",
-             "-print_format", "json", str(path)],
+             "-print_format", "json", str(path)], reads=(path,),
             capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL, timeout=120)
         streams = json.loads(out.stdout).get("streams") or []
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as e:
@@ -3942,8 +3950,8 @@ def _extract_together(src: Path, subs_dir: Path, sidecars: list[_Sidecar],
             names.append(c.styled)
     t0 = time.monotonic()
     try:
-        result = subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                timeout=timeout)
+        result = run_tool(args, reads=(src,), capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         for name in names:
             (subs_dir / name).unlink(missing_ok=True)
@@ -3989,8 +3997,8 @@ def _extract_vobsubs(src: Path, subs_dir: Path, cs: list[_Sidecar],
             failed(c, "mkvextract is not installed")
         return set()
     try:
-        ident = json.loads(subprocess.run(["mkvmerge", "-J", str(src)], check=True,
-                                          capture_output=True, text=True).stdout)
+        ident = json.loads(run_tool(["mkvmerge", "-J", str(src)], reads=(src,), check=True,
+                                    capture_output=True, text=True).stdout)
     except (subprocess.CalledProcessError, ValueError) as e:
         said = f"{getattr(e, 'stdout', '') or ''}{getattr(e, 'stderr', '') or ''}"
         _blame("the VobSub tracks can't be read", said, src)
@@ -4029,8 +4037,8 @@ def _extract_vobsubs(src: Path, subs_dir: Path, cs: list[_Sidecar],
     # Run in the folder, with bare names: mkvextract makes what is missing of
     # an output's path, the whole way down.
     # Exit code 1 is mkvextract's warning: what it wrote is checked below.
-    run = subprocess.run(["mkvextract", str(src), "tracks", *specs], cwd=str(subs_dir),
-                         capture_output=True, text=True)
+    run = run_tool(["mkvextract", str(src), "tracks", *specs], reads=(src,), cwd=str(subs_dir),
+                   capture_output=True, text=True)
     out: set[int] = set()
     for c, pair in attempted:
         if all(p.is_file() and p.stat().st_size > 0 for p in pair):
@@ -4051,11 +4059,11 @@ def _extract_alone(src: Path, subs_dir: Path, c: _Sidecar, codec: str, timeout: 
     waited for (_blame)."""
     target = subs_dir / c.name
     try:
-        subprocess.run(
+        run_tool(
             ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "warning",
              *origin.input_args, "-i", str(src), "-map", f"0:s:{c.index}", *c.options,
              *origin.output_args, *_SUBTITLE_TIMES, str(target)],
-            check=True, stdin=subprocess.DEVNULL, timeout=timeout,
+            reads=(src,), check=True, stdin=subprocess.DEVNULL, timeout=timeout,
             capture_output=True, text=True, errors="replace",
         )
     except subprocess.CalledProcessError as e:
@@ -4082,11 +4090,11 @@ def _extract_styled(src: Path, subs_dir: Path, c: _Sidecar, timeout: float,
     alone."""
     target = subs_dir / str(c.styled)
     try:
-        subprocess.run(
+        run_tool(
             ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "warning",
              *origin.input_args, "-i", str(src), "-map", f"0:s:{c.index}", *c.styled_options,
              *origin.output_args, *_SUBTITLE_TIMES, str(target)],
-            check=True, stdin=subprocess.DEVNULL, timeout=timeout,
+            reads=(src,), check=True, stdin=subprocess.DEVNULL, timeout=timeout,
             capture_output=True, text=True, errors="replace",
         )
     except subprocess.CalledProcessError as e:
@@ -4749,14 +4757,12 @@ def _font_attachments(original: Path,
     left_out = [] if left_out is None else left_out
 
     def probe() -> list[dict[str, Any]]:
-        out = subprocess.run(
+        out = run_tool(
             ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams",
              "-select_streams", "t", str(original)],
-            capture_output=True, check=True, text=True, encoding="utf-8", errors="replace",
-            stdin=subprocess.DEVNULL, timeout=_FONT_PROBE_TIMEOUT,
+            reads=(original,), capture_output=True, check=True, text=True, encoding="utf-8",
+            errors="replace", stdin=subprocess.DEVNULL, timeout=_FONT_PROBE_TIMEOUT,
         )
-        if any(words in (out.stderr or "") for words in STORAGE_WORDS):
-            raise subprocess.CalledProcessError(1, out.args, out.stdout, out.stderr)
         return json.loads(out.stdout).get("streams") or []
 
     what = "the original's attachments can't be read"
@@ -4871,9 +4877,9 @@ def _dump_attachments(source: str, dumps: dict[int, Path]) -> subprocess.Complet
     args += ["-i", source, "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-t", "0",
              "-f", "null", "-"]
     try:
-        return subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", stdin=subprocess.DEVNULL,
-                              timeout=_FONT_DUMP_TIMEOUT)
+        return run_tool(args, reads=(Path(source),), capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                        timeout=_FONT_DUMP_TIMEOUT)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(
             args, -1, "", f"ran over {round(_FONT_DUMP_TIMEOUT)} s: killed")
@@ -4933,9 +4939,11 @@ def _generate_trickplay(src: Path, probe: _Probe, out_dir: Path) -> dict[str, An
     ]
     t0 = time.monotonic()
     try:
-        subprocess.run(args, check=True)
+        run_tool(args, reads=(src,), check=True, stdin=subprocess.DEVNULL, capture_output=True,
+                 text=True, errors="replace")
     except subprocess.CalledProcessError as e:
-        log.warning("packager.trickplay.failed", error=str(e))
+        log.warning("packager.trickplay.failed", error=str(e),
+                    stderr=(e.stderr or "").strip()[-500:] or None)
         # Trickplay is a nice-to-have, not a blocker. Drop the section
         # and continue rather than failing the whole package.
         return None
@@ -5053,8 +5061,8 @@ def _shaka_command(
 def _run_shaka(cmd: list[str], cwd: Path, label: str) -> None:
     log.info("packager.shaka.start", label=label, cmd=cmd, cwd=str(cwd))
     t0 = time.monotonic()
-    result = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
-                            stdin=subprocess.DEVNULL)
+    result = run_tool(cmd, cwd=str(cwd), capture_output=True, text=True,
+                      stdin=subprocess.DEVNULL)
     if result.returncode != 0:
         raise PackageError(
             f"shaka-packager ({label}) exited {result.returncode}: "
