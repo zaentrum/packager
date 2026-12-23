@@ -94,6 +94,39 @@ def test_a_record_another_run_completes_before_the_renames_is_read_again(
         assert _source_is_whole(rig.share.source_dir) == [COPY]
 
 
+@pytest.mark.parametrize("before", ["its bytes are taken", "its checksums are read"])
+@pytest.mark.parametrize("job", REUSING)
+def test_a_record_another_run_completes_while_it_is_read_is_read_again(
+    job: str, before: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _short(job, tmp_path, monkeypatch)
+    other = _other_file(rig)
+    as_it_is, read_sums = library._as_it_is, rec.read_sums
+    done: list[int] = []
+
+    def second() -> None:
+        if not done:
+            done.append(1)
+            _complete_with(rig, tmp_path / "second", other)
+
+    def taken(sdir: Path):
+        second()
+        return as_it_is(sdir)
+
+    def sums(path: str):
+        if path == str(rig.share.source_dir / library.SUMS):
+            second()
+        return read_sums(path)
+
+    if before == "its bytes are taken":
+        monkeypatch.setattr(library, "_as_it_is", taken)
+    else:
+        monkeypatch.setattr(rec, "read_sums", sums)
+    rig.run()
+    assert done
+    _has_both(rig, other)
+
+
 @pytest.mark.parametrize("when", ["after the copy", "before the checksums", "after the checksums"])
 @pytest.mark.parametrize("job", REUSING)
 def test_a_record_another_run_completes_between_the_renames_ends_whole(
@@ -196,6 +229,27 @@ def test_a_source_another_run_records_first_is_completed(
     rig.run()
     assert done
     _has_both(rig, other)
+
+
+@pytest.mark.parametrize("job", ["item-v2", "takein-v2"])
+def test_a_version_folder_placed_meanwhile_gets_no_original_moved(
+    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another run's version folder may hold the original by then: this run's
+    is not even moved."""
+    rig = _rig(job, tmp_path, monkeypatch)
+    real = library._source_into_the_record
+    moved: list[tuple] = []
+
+    def into(*args) -> None:
+        real(*args)
+        rig.share.version_dir.mkdir(parents=True)
+
+    monkeypatch.setattr(library, "_source_into_the_record", into)
+    monkeypatch.setattr(library, "move_original_in", lambda *args: moved.append(args))
+    rig.run()
+    assert rig.share.version_dir.is_dir()
+    assert moved == [] and rig.share.original.is_file()
 
 
 @pytest.mark.parametrize("job", REUSING)
