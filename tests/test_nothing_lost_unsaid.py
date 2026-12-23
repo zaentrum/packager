@@ -380,6 +380,30 @@ def test_fonts_the_storage_fails_are_waited_for(
     assert _font_paths(rig) == ["subs/fonts/0.ttf"]
 
 
+@pytest.mark.parametrize("job", ["item-v1", "item-v2"])
+def test_a_font_look_that_ends_well_and_says_the_storage_failed_it_is_waited_for(
+    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ffprobe may end at 0 with none of the attachments it was asked for."""
+    rig = _rig(job, tmp_path, monkeypatch)
+    said = _said(rig)
+    away = _until_waited(rig, monkeypatch)
+    _fonts(monkeypatch)
+    looks = subprocess.run
+
+    def ran(args, **kwargs):
+        if away and args[0] == "ffprobe" and args[args.index("-select_streams") + 1] == "t":
+            return subprocess.CompletedProcess(args, 0, "{}", f"a.mkv: {EIO}\n")
+        return looks(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", ran)
+    rig.run()
+    assert len(rig.broker.stop.waited) == WAITS
+    _went_well(rig)
+    assert "fonts_left_out" not in _details(said)
+    assert _font_paths(rig) == ["subs/fonts/0.ttf"]
+
+
 # ------------------------------------------------------------ subtitle files
 
 def _converts(mp: pytest.MonkeyPatch, fails: Callable[[], str | None]) -> list[int]:
