@@ -1115,7 +1115,7 @@ catch:
 
 A later run says so and fails where the record fails its checksums or lacks a
 file they list; a copy no list names it does not see (the library's checker
-does).
+does). Such a copy makes the catalog keep the original.
 
 A **takein** writes steps 1, 3, 4 and 6 only, and hands over the version
 with `takenIn: true` and no package (no `packageId`, `complete` or
