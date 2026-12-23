@@ -335,6 +335,23 @@ absolute, in the source's folder or below it, and ends in `.srt`,
 `.vtt`, `.ass` or `.ssa`; its language is `und` unless it is a code as
 above. Other entries are ignored and logged.
 
+A run looks at each of these files once, before it builds anything, and
+makes the package, and on library v2 the source record's copy, from the
+bytes it read then. No package is made without a file unsaid:
+
+- **It can't be read** (a stale handle, an I/O error, a timeout, a host
+  that is down): the event waits ("When the packager can't work"), and
+  `packager.not_ready` names the file. One that reads in the wait and not
+  in the run fails the step the fourth time.
+- **The packager may not read it** (`EACCES`, `EPERM`): it is looked at a
+  second time, then the step fails with `a subtitle file can't be read:
+  <why>: <path>`. No wait mends a setting, and the next title goes on.
+- **It is not there:** it is looked for a second time, then the title is
+  packaged without it, and the `done` step's details end with
+  `subs_missing=<name>,<name>`.
+- **It is there and is no subtitle** (ffmpeg can't read it, or it is too
+  large to be one): it is left out, logged.
+
 ## Output
 
 ```
@@ -941,7 +958,8 @@ holder — first; a list that isn't one of distinct episode ids beginning
 with the item's own fails the step, and a movie's file covers none.
 
 Each folder is written once, built in staging and renamed into place in
-one step, so a reader sees all of it or nothing. A run:
+one step, so a reader sees all of it or nothing; only a source record
+that lacks a copy gets more (step 6). A run:
 
 1. removes what an earlier run of the version left in its staging folder
    (an original in it goes back to its arrival first, below) and writes
@@ -954,7 +972,10 @@ one step, so a reader sees all of it or nothing. A run:
    original's probe (`ffprobe.json`), a copy of each subtitle file the
    record names that is there, numbered from 1 in the record's order
    under the name the library gives it, `source.json`, and
-   `checksums.sha256` last;
+   `checksums.sha256` last. Where the source is recorded without the copy
+   of a subtitle file the record names beside the original, `source/`
+   holds what it lacks: that copy, `source.json` listing it too, and the
+   checksums over all of it;
 4. writes `version.json`: the catalog's chapters (else the original's
    own) and detected ranges, the edition the name it arrived under
    claims, the presentation and runtime the probe says, and the original
@@ -965,7 +986,11 @@ one step, so a reader sees all of it or nothing. A run:
    `.complete` with `sha256:<hex of package.json>`; then checks that the
    package is whole (as above) and that the chain holds;
 6. renames `source/` into `sources/<sourceId>/` (one there with its
-   checksums stays as it is; one there without them fails the run), then,
+   checksums stays as it is, or gets what it lacked: the copies, never
+   over a file, then `source.json`, then `checksums.sha256`, and a run
+   that dies between the last two leaves what the next one finishes; one
+   there without checksums, or one that lacks a copy and fails them,
+   fails the run), then,
    for an establish or a takein, the original into `version/`, last, then
    `version/` into `versions/<versionId>/`;
 7. hands the version to the catalog (`POST /api/items/{id}/packaging-complete`

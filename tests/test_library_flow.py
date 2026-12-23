@@ -799,7 +799,8 @@ def test_a_subtitle_file_is_known_for_its_copy_by_its_bytes(
 ) -> None:
     # A second version of a recorded source, whose catalog names the
     # subtitle files beside the original under other names: a copy is known
-    # by its bytes, never by a name.
+    # by its bytes, never by a name. A file the source record has no copy of
+    # gets one.
     run(share.record(), Catalog())
     renamed = share.original.parent / "renamed.srt"
     renamed.write_bytes(share.srt.read_bytes())
@@ -812,9 +813,14 @@ def test_a_subtitle_file_is_known_for_its_copy_by_its_bytes(
     assert catalog.statuses == ["in_progress", "done"]
     [payload] = catalog.handovers
     assert [(x["id"], x.get("fromSidecar")) for x in payload["package"]["subtitles"]] == [
-        ("sub0", None), ("sub1", f"sources/{SOURCE}/subtitle-1.en.srt")]
-    assert payload["sidecars"] == [{"subtitleAssetId": ASSET, "rendition": "sub1",
-                                    "path": "subs/1.vtt"}]
+        ("sub0", f"sources/{SOURCE}/subtitle-2.en.srt"),
+        ("sub1", f"sources/{SOURCE}/subtitle-1.en.srt")]
+    assert payload["sidecars"] == [
+        {"subtitleAssetId": "x9", "rendition": "sub0", "path": "subs/0.vtt"},
+        {"subtitleAssetId": ASSET, "rendition": "sub1", "path": "subs/1.vtt"}]
+    assert sorted(p.name for p in share.source_dir.glob("subtitle-*")) == [
+        "subtitle-1.en.srt", "subtitle-2.en.srt"]
+    assert (share.source_dir / "subtitle-2.en.srt").read_bytes() == unknown.read_bytes()
 
 
 # ------------------------------------------------------------- extras

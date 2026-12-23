@@ -88,12 +88,12 @@ from .katalog import (
 )
 from .machine import NotReady, make_below, make_beside, make_folder
 from .packager import (
-    _SUBTITLE_FILE_MAX_BYTES,
     SENTINEL,
     STALE_STAGING_SECONDS,
     PackageError,
     PackageOptions,
     StereoLoudness,
+    _looked_at,
     _remove,
     _rmtree,
     _started_before,
@@ -196,18 +196,24 @@ def run_of(staging_dir: Path) -> dict[str, Any] | None:
     return doc
 
 
-def note_missing(staging_dir: Path, missing: tuple[str, ...] | None) -> None:
+def note_missing(
+    staging_dir: Path, missing: tuple[str, ...] | None, not_found: tuple[str, ...] = (),
+) -> None:
     """Keep in the run's sentinel which listed renditions the package it
     built lacks (packager.Built.missing), for whoever deletes the handoff,
-    this run or a later one (missing_of). None: nothing says, for a
-    package in place that this run did not build. Before the package goes
-    into the record; in one rename, so a run that dies leaves a sentinel
-    that says the old thing or the new."""
+    this run or a later one (missing_of), and the names of the subtitle
+    files it did not find (not_found_of), for whoever writes the step.
+    None: nothing says, for a package in place that this run did not build.
+    Before the package goes into the record; in one rename, so a run that
+    dies leaves a sentinel that says the old thing or the new."""
     sentinel = staging_dir / SENTINEL
     doc = json.loads(sentinel.read_bytes())
     doc.pop("missing", None)
+    doc.pop("subsMissing", None)
     if missing is not None:
         doc["missing"] = list(missing)
+    if not_found:
+        doc["subsMissing"] = list(not_found)
     draft = staging_dir / f"{SENTINEL}.tmp"
     draft.write_bytes(rec.json_bytes(doc))
     os.replace(draft, sentinel)
@@ -221,6 +227,17 @@ def missing_of(staging_dir: Path) -> list[str] | None:
     if not isinstance(missing, list) or not all(isinstance(m, str) for m in missing):
         return None
     return missing
+
+
+def not_found_of(staging_dir: Path) -> list[str]:
+    """The names of the subtitle files the run of this staging folder did
+    not find; none where its sentinel names none, is gone or can't be
+    read."""
+    try:
+        names = json.loads((staging_dir / SENTINEL).read_bytes()).get("subsMissing")
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
 
 
 def recorded_run(lib: ItemLibrary, handoff: str | None) -> Path | None:
@@ -569,7 +586,9 @@ def package_version(
     into the version folder there already (_add_package); a takein is
     never packaged (take_in). `gone`, asked right before the run puts the
     first thing into the record, is whether the title was removed
-    meanwhile: then nothing is put there (TitleGone)."""
+    meanwhile: then nothing is put there (TitleGone). The record's subtitle
+    files are looked at once, before anything is made (packager._looked_at),
+    and a source record in place without the copy of one is completed."""
     lib = _library(item)
     if lib.build.mode == TAKEIN:
         raise PackageError("the worker record's build mode is takein: a takein is taken in, "
@@ -579,13 +598,14 @@ def package_version(
     staging = Path(lib.build.staging_dir)
     if not restore_original(staging):
         raise PackageError(kept(staging))
+    files = [_looked_at(f) for f in _subtitles_of(item, lib)]
     if lib.build.mode == ADD:
-        return _add_package(item, lib, inputs, options=options,
+        return _add_package(item, lib, inputs, files, options=options,
                             language_whitelist=language_whitelist,
                             keep_original_if_single=keep_original_if_single, handoff=handoff,
                             gone=gone)
     if os.path.lexists(vdir):
-        return _version_there(item)
+        return _version_there(item, files)
     if os.path.lexists(sdir) and not (sdir / SUMS).is_file():
         raise PackageError(_unfinished(lib))
     original = Path(item.path)
@@ -595,7 +615,7 @@ def package_version(
     fixity = _check_original(original, lib.source.size_bytes, lib.source.qh1, "the original")
     open_staging(staging, _run(lib, handoff))
     try:
-        return _stage_version(item, lib, inputs, staging, fixity, options=options,
+        return _stage_version(item, lib, inputs, files, staging, fixity, options=options,
                               language_whitelist=language_whitelist,
                               keep_original_if_single=keep_original_if_single, gone=gone)
     except Exception:
@@ -669,7 +689,8 @@ def _check_original(path: Path, size: int | None, recorded: str | None, what: st
 
 
 def _stage_version(
-    item: ClaimedItem, lib: ItemLibrary, inputs: PackageInputs, staging: Path, fixity: str, *,
+    item: ClaimedItem, lib: ItemLibrary, inputs: PackageInputs, files: list[_SubtitleFile],
+    staging: Path, fixity: str, *,
     options: PackageOptions, language_whitelist: list[str] | None,
     keep_original_if_single: bool, gone: Callable[[], bool],
 ) -> Placed:
@@ -682,12 +703,12 @@ def _stage_version(
         title=item.title, year=item.year, series_title=item.series_title,
         season_number=item.season_number, episode_number=item.episode_number,
         tmdb_id=item.tmdb_id, track_languages=item.track_languages,
-        subtitle_files=item.subtitle_files, codecs=HEVC_ONLY,
-        subtitle_folders=(Path(lib.source.record_dir),),
+        subtitle_files=files, codecs=HEVC_ONLY,
     )
     probe = records.probe_original(Path(item.path))
     now = utc_now()
-    source, copies, staged_source = _source_of(item, lib, staging, probe, fixity, now)
+    of = _source_of(item, lib, files, staging, probe, fixity, now)
+    source, copies = of.record, of.copies
     sidecars = {sub_id: f"sources/{sid}/{c.name}"
                 for sub_id, c in _copies_of(built.from_files, copies).items()}
 
@@ -705,59 +726,98 @@ def _stage_version(
     if problem is not None:
         raise PackageError(f"the staged version is not whole: {problem}")
 
-    note_missing(staging, built.missing)
-    if not _into_the_record(item, lib, staging, staged_source, gone):
+    note_missing(staging, built.missing, _not_found(files))
+    if not _into_the_record(item, lib, staging, of, gone):
         note_missing(staging, None)           # another run's version
-        return _version_there(item)
+        return _version_there(item, files)
     log.info("packager.library.version", item_id=item.id, version_id=vid, package_id=package_id,
-             source_recorded_now=staged_source, files=package["checksums"]["files"],
+             source_recorded_now=of.new, files=package["checksums"]["files"],
              bytes=package["checksums"]["bytes"], original=lib.build.original_name)
     vdir = Path(lib.build.version_dir)
-    return Placed(vdir, body, package, _handover(item, package, copies, sid),
+    return Placed(vdir, body, package, _handover(files, package, copies, sid),
                   original=vdir / lib.build.original_name if lib.build.original_name else None,
                   stereo=built.stereo)
 
 
+def _not_found(files: list[_SubtitleFile]) -> tuple[str, ...]:
+    return tuple(f.path.name for f in files if f.gone)
+
+
+@dataclass(frozen=True)
+class _Source:
+    """The source record a run's version names, and its copies. `new`: it is
+    staged in <stagingDir>/source/, to be renamed into the record. Else it
+    is the one in place, and where `completes` it lacks something that is
+    staged there: the copies of `added`, the record that lists them, and
+    the checksums over all of it."""
+    record: dict[str, Any]
+    copies: list[SidecarCopy]
+    new: bool
+    added: tuple[str, ...] = ()
+    completes: bool = False
+
+
 def _source_of(
-    item: ClaimedItem, lib: ItemLibrary, staging: Path, probe: records.OriginalProbe,
-    fixity: str, now: str,
-) -> tuple[dict[str, Any], list[SidecarCopy], bool]:
+    item: ClaimedItem, lib: ItemLibrary, files: list[_SubtitleFile], staging: Path,
+    probe: records.OriginalProbe, fixity: str, now: str,
+) -> _Source:
     """The version's source record and its copies: staged in
-    <stagingDir>/source/ unless the source is recorded already (True when
-    it is staged now), else read — and, for a run that renames the
-    original into the version folder, one that names its original as the
-    version keeps it, whichever it is."""
+    <stagingDir>/source/ unless the source is recorded already, else read,
+    and what it lacks staged there (_completion) — and, for a run that
+    renames the original into the version folder, one that names its
+    original as the version keeps it, whichever it is."""
     sdir = Path(lib.source.record_dir)
-    staged = not (sdir / SUMS).is_file()
-    if staged:
-        source, copies = _stage_source(staging / "source", item, lib, probe, fixity, now)
+    if not (sdir / SUMS).is_file():
+        source = _Source(*_stage_source(staging / "source", item, lib, probe, fixity, now,
+                                        files=files), new=True)
     else:
-        source, copies = _recorded_source(sdir, lib.source.source_id)
+        source = _completion(staging / "source", lib, files)
     if lib.build.original_name is not None:
-        _names_its_original(source, lib)
-    return source, copies, staged
+        _names_its_original(source.record, lib)
+    return source
+
+
+def _source_into_the_record(
+    item: ClaimedItem, lib: ItemLibrary, staging: Path, source: _Source,
+) -> None:
+    """A source record staged now is renamed into sources/<sourceId>/ (one
+    there with its checksums is kept as it is; an unfinished one fails the
+    run). The one in place gets what it lacks: the copies, never over a
+    file, then source.json, then the checksums. A run that dies in between
+    leaves what the next one finishes (_completion)."""
+    sdir, staged = Path(lib.source.record_dir), staging / "source"
+    if source.new:
+        if not place(staged, sdir):
+            if not (sdir / SUMS).is_file():
+                raise PackageError(_unfinished(lib))
+            log.info("packager.library.source_there", item_id=item.id,
+                     source_id=lib.source.source_id)
+        return
+    if not source.completes:
+        return
+    for name in source.added:
+        if not os.path.lexists(sdir / name):     # one a run that died put there
+            os.rename(staged / name, sdir / name)
+    os.replace(staged / records.SOURCE_RECORD, sdir / records.SOURCE_RECORD)
+    os.replace(staged / SUMS, sdir / SUMS)
+    log.info("packager.library.source_completed", item_id=item.id,
+             source_id=lib.source.source_id, added=list(source.added) or None)
 
 
 def _into_the_record(
-    item: ClaimedItem, lib: ItemLibrary, staging: Path, staged_source: bool,
+    item: ClaimedItem, lib: ItemLibrary, staging: Path, source: _Source,
     gone: Callable[[], bool],
 ) -> bool:
-    """A staged version into the record: the source renamed into
-    sources/<sourceId>/ when it is staged (one there with its checksums
-    is kept as it is; an unfinished one fails the run), then, for a run
-    that takes the original into the version folder, the original renamed
-    into the staged one, last, and that renamed into versions/<versionId>/.
-    False when a version folder is there already: the original is back
-    where it came from, and the caller says what is there. A title `gone`
-    meanwhile gets nothing in the record (TitleGone)."""
+    """A staged version into the record: the source first
+    (_source_into_the_record), then, for a run that takes the original into
+    the version folder, the original renamed into the staged one, last, and
+    that renamed into versions/<versionId>/. False when a version folder is
+    there already: the original is back where it came from, and the caller
+    says what is there. A title `gone` meanwhile gets nothing in the record
+    (TitleGone)."""
     if gone():
         raise TitleGone(item.id)
-    sdir = Path(lib.source.record_dir)
-    if staged_source and not place(staging / "source", sdir):
-        if not (sdir / SUMS).is_file():
-            raise PackageError(_unfinished(lib))
-        log.info("packager.library.source_there", item_id=item.id,
-                 source_id=lib.source.source_id)
+    _source_into_the_record(item, lib, staging, source)
     vstage = staging / "version"
     if lib.build.original_name is not None:
         move_original_in(Path(item.path), vstage / lib.build.original_name, staging)
@@ -769,8 +829,8 @@ def _into_the_record(
 
 
 def _add_package(
-    item: ClaimedItem, lib: ItemLibrary, inputs: PackageInputs, *, options: PackageOptions,
-    language_whitelist: list[str] | None, keep_original_if_single: bool,
+    item: ClaimedItem, lib: ItemLibrary, inputs: PackageInputs, files: list[_SubtitleFile], *,
+    options: PackageOptions, language_whitelist: list[str] | None, keep_original_if_single: bool,
     handoff: str | None, gone: Callable[[], bool],
 ) -> Placed:
     """Add a package to a version folder that holds only its original
@@ -804,9 +864,9 @@ def _add_package(
     version = _holding_its_original(item, lib)
     parts = _package_parts(vdir)
     if COMPLETE in parts:
-        return _version_there(item)
+        return _version_there(item, files)
     if parts:
-        return _complete_add(item, lib, version, parts)
+        return _complete_add(item, lib, files, version, parts)
     original = Path(item.path)
     _check_original(original, lib.source.size_bytes, lib.source.qh1, "the original")
     if not (sdir / SUMS).is_file():
@@ -822,8 +882,7 @@ def _add_package(
             title=item.title, year=item.year, series_title=item.series_title,
             season_number=item.season_number, episode_number=item.episode_number,
             tmdb_id=item.tmdb_id, track_languages=item.track_languages,
-            subtitle_files=item.subtitle_files, codecs=HEVC_ONLY,
-            subtitle_folders=(sdir,),
+            subtitle_files=files, codecs=HEVC_ONLY,
         )
         probe = records.probe_original(original)
         now = utc_now()
@@ -843,7 +902,7 @@ def _add_package(
             raise PackageError(f"the staged package is not whole: {problem}")
         if gone():
             raise TitleGone(item.id)
-        note_missing(staging, built.missing)
+        note_missing(staging, built.missing, _not_found(files))
         _add_into(vstage, vdir, version, _package_parts(vstage))
     except Exception:
         try:
@@ -859,7 +918,7 @@ def _add_package(
     log.info("packager.library.package_added", item_id=item.id, version_id=vid,
              package_id=package_id, files=package["checksums"]["files"],
              bytes=package["checksums"]["bytes"])
-    return Placed(vdir, body, package, _handover(item, package, copies, sid), stereo=built.stereo)
+    return Placed(vdir, body, package, _handover(files, package, copies, sid), stereo=built.stereo)
 
 
 def _holding_its_original(item: ClaimedItem, lib: ItemLibrary) -> bytes:
@@ -977,7 +1036,10 @@ def _add_into(vstage: Path, vdir: Path, version: bytes, names: list[str]) -> Non
         raise
 
 
-def _complete_add(item: ClaimedItem, lib: ItemLibrary, version: bytes, parts: list[str]) -> Placed:
+def _complete_add(
+    item: ClaimedItem, lib: ItemLibrary, files: list[_SubtitleFile], version: bytes,
+    parts: list[str],
+) -> Placed:
     """Complete an add that died between its renames: the rest of its
     package renamed from its staging folder into the version folder, once
     it is all there — each part of it in one of the two, none in both but
@@ -1008,12 +1070,22 @@ def _complete_add(item: ClaimedItem, lib: ItemLibrary, version: bytes, parts: li
     log.warning("packager.library.add_completing", item_id=item.id, version_id=vid,
                 there=parts, rest=rest)
     _add_into(vstage, vdir, version, rest)
-    return _version_there(item)
+    return _version_there(item, files)
+
+
+def _sidecar_entry(sid: str, n: int, draft: Path, f: _SubtitleFile) -> dict[str, Any]:
+    """The record logic's entry of the copy at `draft` of the subtitle file
+    f, the nth of its source."""
+    # The record keeps the catalog's language as BCP 47 ("ger" -> "de"):
+    # the worker record hands the packager its ISO 639-2 code.
+    return rec.sidecar_entry(sid, n, str(draft), f.path.name,
+                             language=rec.lang(f.language)[0] if f.language != "und" else None,
+                             forced=f.forced)
 
 
 def _stage_source(
     folder: Path, item: ClaimedItem, lib: ItemLibrary, probe: records.OriginalProbe,
-    fixity: str, now: str,
+    fixity: str, now: str, *, files: list[_SubtitleFile] | None = None,
 ) -> tuple[dict[str, Any], list[SidecarCopy]]:
     """sources/<sid>/ in staging (contract sections 3.2, 3.3), in the
     record logic's order: a copy of each subtitle file the catalog named
@@ -1021,30 +1093,24 @@ def _stage_source(
     the record logic gives it (subtitle-<n>.<lang>[.forced][.sdh].<ext>:
     libv2_records.sidecar_entry) — and of nothing else that sat beside the
     original; source.json and its ffprobe.json; the checksums over all of
-    them, last. Each copy is written under a draft name and described from
-    its own bytes before it gets its name. Returns the record and the
-    copies."""
+    them, last. `files` are the run's look at them (packager._looked_at):
+    each copy is the bytes the package was made from, written under a draft
+    name and described from them before it gets its name. Returns the record
+    and the copies."""
     folder.mkdir()
     sid = lib.source.source_id
     original = Path(item.path)
     copies: list[SidecarCopy] = []
     entries: list[dict[str, Any]] = []
-    for f in _subtitles_of(item, lib):
-        try:
-            if f.path.stat().st_size > _SUBTITLE_FILE_MAX_BYTES:
-                log.warning("packager.library.sidecar_too_large", path=str(f.path))
-                continue
-        except OSError as e:
-            log.warning("packager.library.sidecar_missing", path=str(f.path), error=str(e)[:200])
+    for f in [_looked_at(f) for f in (_subtitles_of(item, lib) if files is None else files)]:
+        if f.data is None:
+            log.warning("packager.library.sidecar_left_out", path=str(f.path), why=f.unread)
             continue
         n = len(entries) + 1
         draft = folder / f".copy-{n}"
-        copy_new(f.path, draft)
-        # The record keeps the catalog's language as BCP 47 ("ger" -> "de"):
-        # the worker record hands the packager its ISO 639-2 code.
-        entry = rec.sidecar_entry(sid, n, str(draft), f.path.name,
-                                  language=rec.lang(f.language)[0] if f.language != "und" else None,
-                                  forced=f.forced)
+        with open(draft, "xb") as out:
+            out.write(f.data)
+        entry = _sidecar_entry(sid, n, draft, f)
         name = entry["file"].rsplit("/", 1)[1]
         if os.path.lexists(folder / name):
             raise PackageError(f"two subtitle files would be copied as {name}")
@@ -1087,23 +1153,97 @@ def _recorded_source(sdir: Path, source_id: str) -> tuple[dict[str, Any], list[S
     return doc, copies
 
 
-def _known_as(path: Path, copies: list[SidecarCopy], taken: set[int]) -> int | None:
+def _completion(folder: Path, lib: ItemLibrary, files: list[_SubtitleFile]) -> _Source:
+    """The source record in place, and in `folder` what it lacks: the copy
+    of every subtitle file beside the original that the run read and it
+    keeps none of, numbered on from its own, the record that lists them and
+    the checksums over it. A file in the title's own folder is not one that
+    came with the original (a copy here, or one attached to a version). A
+    record that lacks nothing is as it is, and `folder` is not made. One
+    whose checksums are of it as it was before copies were added to it — a
+    run that died between the two — gets the checksums again. Any other that
+    fails its checksums gets nothing written over it: PackageError."""
+    sdir, sid = Path(lib.source.record_dir), lib.source.source_id
+    record, copies = _recorded_source(sdir, sid)
+    data = (sdir / records.SOURCE_RECORD).read_bytes()
+    listed, bad = rec.read_sums(str(sdir / SUMS))
+    said = listed.get(records.SOURCE_RECORD)
+    sidecars = list(record.get("sidecars") or [])
+    holds = not bad and said == rec.sha_bytes(data).removeprefix("sha256:")
+    cut_short = not holds and not bad and any(
+        said == rec.sha_bytes(rec.json_bytes({**record, "sidecars": sidecars[:k]}))
+        .removeprefix("sha256:") for k in range(len(sidecars)))
+    lacking = _lacking(Path(lib.item_dir), files, copies)
+    if not lacking and not cut_short:
+        return _Source(record, copies, new=False)
+    if not holds and not cut_short:
+        raise PackageError(f"sources/{sid} fails its checksums: it is not completed")
+    folder.mkdir()
+    added: list[str] = []
+    n = len(sidecars)
+    for f in lacking:
+        draft = folder / ".copy"
+        draft.write_bytes(f.data)
+        digest = rec.sha_bytes(f.data)
+        while True:
+            n += 1
+            entry = _sidecar_entry(sid, n, draft, f)
+            name = entry["file"].rsplit("/", 1)[1]
+            # Never over another file; one with these bytes is this copy, put
+            # there by a run that died.
+            if entry["file"] in {e.get("file") for e in sidecars}:
+                continue
+            if not os.path.lexists(sdir / name) or rec.sha_file(str(sdir / name)) == digest:
+                break
+        os.rename(draft, folder / name)
+        added.append(name)
+        sidecars.append(entry)
+        copies.append(SidecarCopy(name=name, path=sdir / name, sha256=entry["sha256"]))
+    doc = {**record, "sidecars": sidecars}
+    body = rec.json_bytes(doc)
+    (folder / records.SOURCE_RECORD).write_bytes(body)
+    listed[records.SOURCE_RECORD] = rec.sha_bytes(body).removeprefix("sha256:")
+    for e in sidecars:
+        name = str(e.get("file") or "").rsplit("/", 1)[-1]
+        if name in listed:
+            continue
+        digest = str(e.get("sha256") or "")
+        if name not in added and rec.sha_file(str(sdir / name)) != digest:
+            raise PackageError(f"sources/{sid} holds {name} with other bytes than its record says: "
+                               f"it is not completed")
+        listed[name] = digest.removeprefix("sha256:")
+    sums, _ = rec.checksums([(name, digest, 0) for name, digest in listed.items()])
+    (folder / SUMS).write_bytes(sums)
+    return _Source(doc, copies, new=False, added=tuple(added), completes=True)
+
+
+def _lacking(item_dir: Path, files: list[_SubtitleFile],
+             copies: list[SidecarCopy]) -> list[_SubtitleFile]:
+    """The subtitle files the run read, but those in the title's folder, that
+    the source record keeps no copy of, each copy one file's (_known_as)."""
+    taken: set[int] = set()
+    lacking = []
+    for f in files:
+        if f.data is None or f.path.is_relative_to(item_dir):
+            continue
+        i = _known_as(f, copies, taken)
+        if i is None:
+            lacking.append(f)
+        else:
+            taken.add(i)
+    return lacking
+
+
+def _known_as(f: _SubtitleFile, copies: list[SidecarCopy], taken: set[int]) -> int | None:
     """Which of the copies not taken yet a subtitle file is: the one it is,
     or was copied from, by its path, else — in order — one of its bytes;
     None when it is none of them. Names say nothing: the library gives a
     copy a name of its own."""
-    i = next((i for i, c in enumerate(copies) if i not in taken and c.path == path), None)
-    if i is None and (digest := _sha_or_none(path)) is not None:
+    i = next((i for i, c in enumerate(copies) if i not in taken and c.path == f.path), None)
+    if i is None and f.data is not None:
+        digest = rec.sha_bytes(f.data)
         i = next((i for i, c in enumerate(copies) if i not in taken and c.sha256 == digest), None)
     return i
-
-
-def _sha_or_none(path: Path) -> str | None:
-    """sha256:<hex> of a file's bytes; None for one that can't be read."""
-    try:
-        return rec.sha_file(str(path))
-    except OSError:
-        return None
 
 
 def _copies_of(files: dict[str, Any], copies: list[SidecarCopy]) -> dict[str, SidecarCopy]:
@@ -1115,7 +1255,7 @@ def _copies_of(files: dict[str, Any], copies: list[SidecarCopy]) -> dict[str, Si
     out: dict[str, SidecarCopy] = {}
     taken: set[int] = set()
     for sub_id, f in sorted(files.items(), key=lambda kv: int(kv[0].removeprefix("sub"))):
-        i = _known_as(f.path, copies, taken)
+        i = _known_as(f, copies, taken)
         if i is not None:
             taken.add(i)
             out[sub_id] = copies[i]
@@ -1131,7 +1271,8 @@ def _subtitles_of(item: ClaimedItem, lib: ItemLibrary) -> list[_SubtitleFile]:
 
 
 def _handover(
-    item: ClaimedItem, package: dict[str, Any], copies: list[SidecarCopy], source_id: str,
+    files: list[_SubtitleFile], package: dict[str, Any], copies: list[SidecarCopy],
+    source_id: str,
 ) -> list[dict[str, Any]]:
     """The handover's sidecars: each subtitle file the catalog named (by
     its id) mapped to the rendition made from it, by the package's
@@ -1139,14 +1280,7 @@ def _handover(
     copy is, or was copied from, by its path, else, in order, one of the
     copy's bytes."""
     copy_of = {f"sources/{source_id}/{c.name}": c for c in copies}
-    files = _subtitles_of(item, _library(item))
-    digests: dict[int, str | None] = {}
-
-    def digest(i: int) -> str | None:
-        if i not in digests:
-            digests[i] = _sha_or_none(files[i].path)
-        return digests[i]
-
+    digests = [rec.sha_bytes(f.data) if f.data is not None else None for f in files]
     taken: set[int] = set()
     out = []
     for s in package.get("subtitles") or []:
@@ -1155,7 +1289,7 @@ def _handover(
             continue
         i = next((i for i, f in enumerate(files) if i not in taken and f.path == c.path), None)
         if i is None and c.sha256:
-            i = next((i for i in range(len(files)) if i not in taken and digest(i) == c.sha256),
+            i = next((i for i in range(len(files)) if i not in taken and digests[i] == c.sha256),
                      None)
         if i is None:
             continue
@@ -1166,7 +1300,7 @@ def _handover(
     return out
 
 
-def _version_there(item: ClaimedItem) -> Placed:
+def _version_there(item: ClaimedItem, files: list[_SubtitleFile]) -> Placed:
     """The version folder in place already: reported again as it is when
     it is whole and this version's, with the original a run renamed into
     it (_original_in), else the run fails. Never written over."""
@@ -1192,7 +1326,7 @@ def _version_there(item: ClaimedItem) -> Placed:
     _source, copies = _recorded_source(sdir, sid)
     log.info("packager.library.reported_again", item_id=item.id, version_id=vid,
              package_id=package.get("packageId"))
-    return Placed(vdir, body, package, _handover(item, package, copies, sid), reported_again=True,
+    return Placed(vdir, body, package, _handover(files, package, copies, sid), reported_again=True,
                   original=original)
 
 
@@ -1275,8 +1409,8 @@ def take_in(item: ClaimedItem, *, gone: Callable[[], bool] = lambda: False) -> P
     package is added to it, and the original's fixity is its source
     record's. A version folder already there as a takein leaves it is the
     work of a run whose handover was lost, and is reported again; any
-    other fails the run, and is never written over. `gone`: as
-    package_version's."""
+    other fails the run, and is never written over. `gone`, and the
+    subtitle files: as package_version's."""
     lib = _library(item)
     if lib.build.mode != TAKEIN:
         raise PackageError(f"the worker record's build mode is {lib.build.mode!r}, not takein")
@@ -1287,6 +1421,7 @@ def take_in(item: ClaimedItem, *, gone: Callable[[], bool] = lambda: False) -> P
         raise PackageError(kept(staging))
     if os.path.lexists(vdir):
         return _taken_in_there(item)
+    files = [_looked_at(f) for f in _subtitles_of(item, lib)]
     if os.path.lexists(sdir) and not (sdir / SUMS).is_file():
         raise PackageError(_unfinished(lib))
     original = Path(item.path)
@@ -1298,16 +1433,18 @@ def take_in(item: ClaimedItem, *, gone: Callable[[], bool] = lambda: False) -> P
         (staging / "version").mkdir()
         probe = records.probe_original(original)
         now = utc_now()
-        source, _copies, staged_source = _source_of(item, lib, staging, probe, fixity, now)
+        of = _source_of(item, lib, files, staging, probe, fixity, now)
         (staging / "version" / VERSION_RECORD).write_bytes(
-            rec.json_bytes(records.version_record(lib, source, probe, now)))
-        if not _into_the_record(item, lib, staging, staged_source, gone):
+            rec.json_bytes(records.version_record(lib, of.record, probe, now)))
+        note_missing(staging, None, _not_found(files))
+        if not _into_the_record(item, lib, staging, of, gone):
+            note_missing(staging, None)       # another run's version
             return _taken_in_there(item)
     except Exception:
         remove_staging(staging)
         raise
     log.info("packager.library.taken_in", item_id=item.id, version_id=lib.build.version_id,
-             source_recorded_now=staged_source, original=lib.build.original_name)
+             source_recorded_now=of.new, original=lib.build.original_name)
     return Placed(vdir, None, None, [], original=vdir / str(lib.build.original_name))
 
 

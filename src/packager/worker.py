@@ -496,15 +496,23 @@ def _missing_details(missing: list[str] | None) -> str:
     return f" missing={','.join(missing)}" if missing else ""
 
 
+def _not_found_details(names: list[str]) -> str:
+    """The subtitle files the run did not find, by name, for a done step's
+    details; nothing where it found each."""
+    return f" subs_missing={','.join(names)}" if names else ""
+
+
 def _details(manifest: dict[str, Any], seconds: float,
              stereo: StereoLoudness | None = None,
-             missing: list[str] | None = None) -> str:
+             missing: list[str] | None = None,
+             not_found: list[str] | None = None) -> str:
     """The `done` step's details: the top rung's codec, the audio and
     subtitle counts and the run's seconds, the ladder and the 5.1 group
     where there are any. Read from a manifest or a package.json alike. Then
     what the stereo loudness did with the shown tracks (StereoLoudness:
     st_lift= st_keep= st_skip=, or st=off), where this run made the package,
-    and the listed renditions it lacks (missing=)."""
+    the listed renditions it lacks (missing=) and the subtitle files it did
+    not find (subs_missing=, last: a file's name may hold anything)."""
     renditions = manifest.get("renditions") or {}
     video = renditions.get("video") or []
     surround = renditions.get("audioSurround") or []
@@ -516,6 +524,7 @@ def _details(manifest: dict[str, Any], seconds: float,
         + (f" a51={len(surround)}" if surround else "")
         + (stereo.details if stereo is not None else "")
         + _missing_details(missing)
+        + _not_found_details(not_found or [])
     )
 
 
@@ -616,6 +625,7 @@ def _package_one(
     t0 = time.monotonic()
     stereo = StereoLoudness()
     missing: list[str] = []
+    not_found: list[str] = []
     try:
         manifest = package_item(
             # The source as the catalog has it: v0 (inputs.primary) may be
@@ -639,7 +649,10 @@ def _package_one(
             options=options,
             stereo=stereo,
             missing=missing,
+            not_found=not_found,
         )
+    except NotReady:            # a subtitle file that can't be read (yet)
+        raise
     except Exception as e:
         check(e, _built_in(item))
         # package_item already wrote `.failed` to the package dir and
@@ -672,6 +685,7 @@ def _package_one(
         + (f" a51={len(surround_renditions)}" if surround_renditions else "")
         + stereo.details
         + _missing_details(missing)
+        + _not_found_details(not_found)
     )
     # Mirror the manifest into the catalog DB so the Object Page Files
     # facet picks up codec/resolution/bitrate + the packaged-asset row
@@ -817,6 +831,8 @@ def _process_library(
     except library.TitleGone:
         _removed(item.id, PACKAGE_STEP)
         return
+    except NotReady:
+        raise
     except Exception as e:
         check(e, _built_in(item))
         log.exception("packager.item.failed", item_id=item.id, error=str(e)[:300])
@@ -827,7 +843,8 @@ def _process_library(
     payload = library.version_payload(
         lib, placed, _source_block(inputs, str(placed.original or original)))
     details = _details(placed.package, seconds, placed.stereo,
-                       library.missing_of(Path(lib.build.staging_dir)))
+                       library.missing_of(Path(lib.build.staging_dir)),
+                       library.not_found_of(Path(lib.build.staging_dir)))
     # Only one that was there already can be: this run's own is of this handoff.
     older = placed.reported_again and library.of_older_handoff(lib, inbox, handoff)
     packaged = library.packaged_handoff(lib.build.staging_dir, handoff)
@@ -881,7 +898,9 @@ def _finish_recorded(
 
     _item_result(item.id, client, lambda: Handover(True, 200, {}, None),
                  f"version={version_id} recorded before a restart"
-                 + _missing_details(library.missing_of(staging)), finish, handoffs=handoffs)()
+                 + _missing_details(library.missing_of(staging))
+                 + _not_found_details(library.not_found_of(staging)),
+                 finish, handoffs=handoffs)()
 
 
 def _finish_deleting(item: ClaimedItem) -> None:
@@ -921,7 +940,8 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
         log.info("packager.takein.recorded_already", item_id=item.id,
                  version_id=lib.build.version_id)
         _item_result(item.id, client, lambda: Handover(True, 200, {}, None),
-                     f"version={lib.build.version_id} recorded before a restart",
+                     f"version={lib.build.version_id} recorded before a restart"
+                     + _not_found_details(library.not_found_of(Path(lib.build.staging_dir))),
                      lambda _handed: library.finish(lib.build.staging_dir), step=TAKEIN_STEP)()
         return
     if lib is None or lib.build.mode != TAKEIN:
@@ -953,6 +973,8 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
     except library.TitleGone:
         _removed(item.id, TAKEIN_STEP)
         return
+    except NotReady:
+        raise
     except Exception as e:
         check(e, _built_in(item))
         log.exception("packager.takein.failed", item_id=item.id, error=str(e)[:300])
@@ -962,6 +984,7 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
     payload = library.version_payload(lib, placed,
                                       _source_block(None, str(placed.original or original)))
     name = placed.original.name if placed.original is not None else None
+    not_found = library.not_found_of(Path(lib.build.staging_dir))
 
     def finish(_handed: Handover) -> None:
         library.finish(lib.build.staging_dir)
@@ -970,7 +993,8 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
                  reported_again=placed.reported_again or None)
 
     _item_result(item.id, client, lambda: client.packaging_complete_v2(item.id, payload),
-                 f"original={name} dur_s={seconds}", finish, step=TAKEIN_STEP)()
+                 f"original={name} dur_s={seconds}" + _not_found_details(not_found), finish,
+                 step=TAKEIN_STEP)()
 
 
 def _fail_item(item_id: str, client: KatalogClient, step: str, reason: str) -> None:

@@ -56,6 +56,7 @@ Design rules:
 from __future__ import annotations
 
 import codecs
+import errno
 import json
 import math
 import os
@@ -82,7 +83,7 @@ import structlog
 from . import hdr10, hls, regions
 from . import libv2_records as rec
 from .fonts import font_format, font_names
-from .machine import make_below, make_folder
+from .machine import NotReady, make_below, make_folder
 from .renditions import (
     PACKAGE_EXTRA,
     REENCODE,
@@ -517,11 +518,13 @@ def package_item(
     manifest_extra: dict[str, Any] | None = None,
     stereo: StereoLoudness | None = None,
     missing: list[str] | None = None,
+    not_found: list[str] | None = None,
 ) -> dict[str, Any]:
     """Package one item synchronously. Returns the written manifest; a
     `stereo` given is set to what the stereo loudness did (StereoLoudness),
-    and a `missing` given gets the listed renditions the package lacks
-    (Built.missing).
+    a `missing` given gets the listed renditions the package lacks
+    (Built.missing), and a `not_found` given the names of the subtitle files
+    that are not there.
 
     The new package is built in the item folder's staging folder and
     swapped in only once it is complete; until then an existing package
@@ -554,6 +557,8 @@ def package_item(
     is converted to WebVTT and packaged after the source's own subtitle
     tracks, as one of them (_subtitle_files, _convert_subtitle_files); an
     ASS or SSA script keeps itself beside its WebVTT copy (_styled_file).
+    All of them are looked at before anything is made (_looked_at): a run
+    that can't read one waits (NotReady), or fails.
 
     language_whitelist is a list of lowercased ISO 639-1/2 codes
     (`en`, `de`, `zh`, …). Tracks (audio + subtitle) whose language
@@ -585,6 +590,7 @@ def package_item(
     # Everything below writes into the staging folder; the live package,
     # if there is one, plays on until _swap_in.
     stage = out_root / STAGING_DIR
+    sub_files = [_looked_at(f) for f in _subtitle_files(subtitle_files, Path(source_path))]
 
     try:
         _open_staging(out_root, options.old_package_grace_seconds)
@@ -594,7 +600,7 @@ def package_item(
             keep_original_if_single=keep_original_if_single,
             title=title, year=year, series_title=series_title,
             season_number=season_number, episode_number=episode_number, tmdb_id=tmdb_id,
-            track_languages=track_languages, subtitle_files=subtitle_files,
+            track_languages=track_languages, subtitle_files=sub_files,
             trickplay=trickplay, manifest_extra=manifest_extra,
         )
         manifest = built.manifest
@@ -609,6 +615,8 @@ def package_item(
             vars(stereo).update(vars(built.stereo))
         if missing is not None:
             missing.extend(built.missing)
+        if not_found is not None:
+            not_found.extend(f.path.name for f in sub_files if f.gone)
         log.info("packager.complete", item_id=item_id, dir=str(out_root),
                  replaced=[p.name for p in replaced] or None)
         _remove_after(replaced, options.old_package_grace_seconds)
@@ -707,20 +715,19 @@ def build_package(
     episode_number: int | None = None,
     tmdb_id: str | None = None,
     track_languages: list[Any] | None = None,
-    subtitle_files: list[Any] | None = None,
+    subtitle_files: list[_SubtitleFile] | None = None,
     trickplay: bool = True,
     manifest_extra: dict[str, Any] | None = None,
     codecs: tuple[str, ...] = VIDEO_CODECS,
-    subtitle_folders: tuple[Path, ...] = (),
 ) -> Built:
     """Build one package into `stage`, a folder the caller made and owns:
     hls/ (the media playlists, the master), subs/ and trickplay/. Writes
     nothing beside them and no manifest; package_item's arguments, as it
     passes them (see there). `codecs` are the video codecs a rendition may
     have: v0 in another fails the run, a lower rung in another is left out.
-    `subtitle_folders` are where else than beside the source its subtitle
-    files may be (_subtitle_files). Raises on any failure, leaving what it
-    wrote."""
+    `subtitle_files` are the record's entries the caller took
+    (_subtitle_files) and looked at (_looked_at). Raises on any failure,
+    leaving what it wrote."""
     src = inputs.primary.path
     segment_seconds = inputs.segment_seconds or options.segment_seconds
     probe = _ffprobe(src)
@@ -740,7 +747,7 @@ def build_package(
 
     # The subtitle files next to the source come after its own
     # subtitle tracks, as tracks like them.
-    sub_files = _subtitle_files(subtitle_files, Path(source_path), subtitle_folders)
+    sub_files = subtitle_files or []
 
     # Resolve client-visibility windows for audio + subtitle
     # tracks from the language whitelist. Tracks ALWAYS get
@@ -4263,6 +4270,68 @@ class _SubtitleFile:
     # The catalog's id of the file (the record's `id`), None when it names
     # none: the library v2 handover maps it to the file's rendition.
     asset_id: str | None = None
+    # What the run's one look got (_looked_at): the file's bytes, else why
+    # none; `gone` where it is not there.
+    data: bytes | None = None
+    unread: str | None = None
+    gone: bool = False
+
+
+# What a look says where a file is not there, where it is no file that can be
+# read, and where the packager may not read it.
+_NOT_THERE = frozenset({errno.ENOENT, errno.ENOTDIR})
+_NO_FILE = frozenset({errno.EISDIR, errno.ELOOP, errno.ENAMETOOLONG})
+_DENIED = frozenset({errno.EACCES, errno.EPERM})
+
+
+def _read_subtitle(f: _SubtitleFile) -> _SubtitleFile:
+    size = f.path.stat().st_size
+    if size > _SUBTITLE_FILE_MAX_BYTES:
+        return replace(f, unread=f"{size} bytes: no subtitle file is that large")
+    return replace(f, data=f.path.read_bytes())
+
+
+def _looked_at(f: _SubtitleFile, *, again: bool = False) -> _SubtitleFile:
+    """A subtitle file with its bytes: a run looks once, and the package and
+    the source record are made of what that look read. One that is no file to
+    read (a folder, too large) says why (`unread`). One that is not there is
+    asked for a second time (`again`), and then is `gone`: the run goes on
+    without it and names it. One the packager may not read, asked twice,
+    fails the run: waiting mends no setting. Any other answer says nothing
+    about the file: NotReady, and the run waits for it."""
+    if f.data is not None or f.unread is not None:
+        return f
+    try:
+        return _read_subtitle(f)
+    except OSError as e:
+        if e.errno in _NO_FILE:
+            return replace(f, unread=e.strerror)
+        if e.errno not in _NOT_THERE | _DENIED:
+            raise _unreadable(f, e) from e
+        if not again:
+            return _looked_at(f, again=True)
+        if e.errno in _DENIED:
+            raise PackageError(f"a subtitle file can't be read: {e.strerror}: {f.path}") from e
+        log.warning("packager.subtitle_file.not_found", path=str(f.path))
+        return replace(f, unread=e.strerror, gone=True)
+
+
+def _unreadable(f: _SubtitleFile, error: OSError) -> NotReady:
+    """The wait for a subtitle file that can't be read: for as long as it
+    can't, and `moment`, so that one that reads in every wait and fails every
+    run fails its title in the end."""
+    reason = f"a subtitle file can't be read: {error.strerror or type(error).__name__}: {f.path}"
+
+    def still() -> str | None:
+        try:
+            _read_subtitle(f)
+        except OSError as e:
+            # Not there, or kept from it: the next run's look says what
+            # becomes of the title.
+            return None if e.errno in _NOT_THERE | _NO_FILE | _DENIED else reason
+        return None
+
+    return NotReady(reason, still, moment=True)
 
 
 def _subtitle_files(
@@ -4311,8 +4380,10 @@ def _convert_subtitle_files(
     `external`. They are segmented into HLS renditions like the embedded
     ones. A file that is an ASS or SSA script keeps it beside its WebVTT
     copy too, subs_dir/N.ass (_styled_file), and says so in `styled`, as
-    a styled stream does. A file that can't be read or converted is left
-    out, logged; the package goes on without it. Its times move by `shift`
+    a styled stream does. A file that is not there, or is no subtitle file
+    (_looked_at; one ffmpeg can't convert), is left out, logged; the package
+    goes on without it. What can't be written here fails the run. Its times
+    move by `shift`
     seconds onto the package's origin (_file_shift), the WebVTT copy's and
     the script's alike, and an event then over at 0 or before is taken
     out, one across 0 starts at 0 (_clip_before_zero, _shift_ass); a file
@@ -4324,6 +4395,9 @@ def _convert_subtitle_files(
         n = first + k
         target = subs_dir / f"{n}.vtt"
         styled = subs_dir / f"{n}.ass"
+        f = _looked_at(f)
+        if f.gone:
+            continue
         try:
             raw = _convert_subtitle_file(f, target,
                                          tmpdir / f"subtitle-file-{n}{f.path.suffix.lower()}",
@@ -4331,7 +4405,7 @@ def _convert_subtitle_files(
             if _moves(shift):
                 _clip_before_zero(target, "webvtt", n)
             kept = _styled_file(raw, f.language, styled, shift)
-        except (OSError, PackageError) as e:
+        except PackageError as e:
             log.warning("packager.subs.file_failed", idx=n, path=str(f.path), error=str(e)[:300])
             target.unlink(missing_ok=True)
             styled.unlink(missing_ok=True)
@@ -4360,12 +4434,12 @@ def _convert_subtitle_file(f: _SubtitleFile, target: Path, utf8: Path,
     WebVTT encoder, as the source's own text tracks are, every time moved
     by `shift` seconds (a time then before 0 as it is: _SUBTITLE_TIMES).
     ffmpeg reads SRT, ASS/SSA and WebVTT by their content, and fails on a
-    file that is none of them. Returns the file's bytes, as it read them.
-    Raises OSError or PackageError."""
-    size = f.path.stat().st_size
-    if size > _SUBTITLE_FILE_MAX_BYTES:
-        raise PackageError(f"{size} bytes: no subtitle file is that large")
-    raw = f.path.read_bytes()
+    file that is none of them. Returns the file's bytes, as the run's look
+    read them (_looked_at). Raises OSError or PackageError."""
+    f = _looked_at(f)
+    if f.data is None:
+        raise PackageError(f.unread or "not read")
+    raw = f.data
     utf8.write_text(_subtitle_text(raw, f.language), encoding="utf-8")
     _run_ffmpeg_capturing(f"subtitle file {f.path.name}", [
         "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "warning",
