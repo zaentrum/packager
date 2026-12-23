@@ -305,6 +305,22 @@ def test_a_refused_lock_is_logged_once(
     assert [e["event"] for e in logs] == ["packager.library.no_lock"]
 
 
+def test_a_lock_that_fails_to_close_fails_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    close = os.close
+    done: list[int] = []
+
+    def closed(fd: int) -> None:
+        close(fd)
+        done.append(fd)
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    with monkeypatch.context() as hooks, library._locked(tmp_path / "s", tmp_path):
+        hooks.setattr(os, "close", closed)
+    assert len(done) == 1
+
+
 @pytest.mark.parametrize("job", REUSING)
 def test_the_record_is_written_under_the_lock(
     job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
