@@ -184,6 +184,39 @@ def test_a_look_at_the_first_frames_that_fails_once_is_taken_again(
     assert "hdr10=" not in _details(said)
 
 
+@pytest.mark.parametrize("answer", [{"frames": []}, {}], ids=["none", "no-list"])
+@pytest.mark.parametrize("job", ["item-v1", "item-v2"])
+def test_a_look_that_gives_no_frame_is_a_failure_and_never_half_the_data(
+    job: str, answer: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(job, tmp_path, monkeypatch)
+    looks = _hdr(rig, monkeypatch, HALF, lambda: answer)
+    rig.run()
+    _failed(rig, HDR10)
+    assert len(looks) == 4          # two looks, each the short one and the long one
+
+
+@pytest.mark.parametrize("job", ["item-v1", "item-v2"])
+def test_a_stream_whose_first_packets_give_no_frame_is_looked_at_further(
+    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One cut in the middle of a group of pictures."""
+    rig = _rig(job, tmp_path, monkeypatch)
+    said = _said(rig)
+    _hdr(rig, monkeypatch, HALF)
+    windows: list[str] = []
+
+    def frames(args: list[str]) -> dict:
+        windows.append(args[args.index("-read_intervals") + 1])
+        return FRAMES if windows[-1] == "%+#500" else {"frames": []}
+
+    monkeypatch.setattr(hdr10, "_probe", frames)
+    rig.run()
+    _went_well(rig)
+    assert windows == ["%+#10", "%+#500"] and _boxes(rig) == (True, True, True)
+    assert "hdr10=" not in _details(said)
+
+
 @pytest.mark.parametrize("job", ["item-v1", "item-v2"])
 def test_a_storage_that_fails_the_first_frames_is_waited_for(
     job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -255,7 +288,7 @@ def test_half_of_the_data_of_a_stand_in_is_written_and_not_said(
     has: list[dict], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The original isn't there: what it had of the other kind isn't known."""
-    monkeypatch.setattr(hdr10, "_probe", lambda _args: {"frames": []})
+    monkeypatch.setattr(hdr10, "_probe", lambda _args: {"frames": [{}]})
     stream = _stream("smpte2084", side_data=has)
     inputs = PackageInputs(video=[VideoInput("v0", tmp_path / "prepared.mkv")], kind="contract")
     videos = [_staged("v0", stream)]
@@ -287,6 +320,7 @@ def test_data_that_is_partly_known_is_named_in_the_steps_details(
     _went_well(rig)
     assert _details(said).endswith(" hdr10=partial"), _details(said)
     assert _boxes(rig) == (True, True, None)
+
 
 
 # ---------------------------------------------------------------------- fonts

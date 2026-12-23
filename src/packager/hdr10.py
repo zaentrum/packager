@@ -68,6 +68,7 @@ _STSD_FIELDS = 8
 # first access unit carries the SEI, a few more cover a stream that starts
 # on another one.
 _FIRST_FRAMES = 10
+_FURTHER_FRAMES = 500           # more packets than a group of pictures has
 _PROBE_TIMEOUT = 120
 
 
@@ -213,11 +214,22 @@ def _first_frames(path: Path, select: str) -> StaticMetadata | None:
     """The static metadata of a stream's first frames (_FIRST_FRAMES), as
     its decoder reads their SEI: the first mastering display and the first
     content light level among them, each from whichever frame has it. None
-    when they hold neither."""
-    data = _probe(["-select_streams", select, "-read_intervals", f"%+#{_FIRST_FRAMES}",
-                   "-show_frames", "-show_entries", "frame=side_data_list", str(path)])
+    when they hold neither.
+
+    A stream cut in the middle of a group of pictures gives no frame of its
+    first packets; it is then read further (_FURTHER_FRAMES). Raises
+    ValueError where that gives no frame either: nothing was looked at, which
+    is not "there is none"."""
+    for window in (_FIRST_FRAMES, _FURTHER_FRAMES):
+        frames = _probe(["-select_streams", select, "-read_intervals", f"%+#{window}",
+                         "-show_frames", "-show_entries", "frame=side_data_list",
+                         str(path)]).get("frames")
+        if frames:
+            break
+    else:
+        raise ValueError(f"ffprobe gave no frame of the first {_FURTHER_FRAMES} packets")
     mastering = light = None
-    for frame in data.get("frames") or []:
+    for frame in frames:
         if not isinstance(frame, dict):
             continue
         got = from_side_data(frame.get("side_data_list"), "frames")
