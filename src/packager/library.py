@@ -94,6 +94,7 @@ from .packager import (
     PackageOptions,
     StereoLoudness,
     _looked_at,
+    _read_subtitle,
     _remove,
     _rmtree,
     _started_before,
@@ -598,14 +599,18 @@ def package_version(
     staging = Path(lib.build.staging_dir)
     if not restore_original(staging):
         raise PackageError(kept(staging))
-    files = [_looked_at(f) for f in _subtitles_of(item, lib)]
+
+    def look() -> list[_SubtitleFile]:
+        return [_looked_at(f) for f in _subtitles_of(item, lib)]
+
     if lib.build.mode == ADD:
-        return _add_package(item, lib, inputs, files, options=options,
+        return _add_package(item, lib, inputs, look, options=options,
                             language_whitelist=language_whitelist,
                             keep_original_if_single=keep_original_if_single, handoff=handoff,
                             gone=gone)
     if os.path.lexists(vdir):
-        return _version_there(item, files)
+        return _version_there(item, _for_a_finished_version(item, lib))
+    files = look()
     if os.path.lexists(sdir) and not (sdir / SUMS).is_file():
         raise PackageError(_unfinished(lib))
     original = Path(item.path)
@@ -707,36 +712,43 @@ def _stage_version(
     )
     probe = records.probe_original(Path(item.path))
     now = utc_now()
-    of = _source_of(item, lib, files, staging, probe, fixity, now)
-    source, copies = of.record, of.copies
-    sidecars = {sub_id: f"sources/{sid}/{c.name}"
-                for sub_id, c in _copies_of(built.from_files, copies).items()}
-
-    version = rec.json_bytes(records.version_record(lib, source, probe, now))
-    (vstage / VERSION_RECORD).write_bytes(version)
-    peak = rec.peak_bandwidth(str(vstage), built.manifest["hls"]["master"])
-    package_id = str(uuid.uuid4())
-    body = close_chain(vstage, VERSION_RECORD, version, rec.PACKAGE_DIRS, lambda listed:
-                       records.package_record(
-                           package_id, built, listed, source, probe, sidecars, peak, now,
-                           beside_original=lib.build.original_name is not None))
-    package = json.loads(body)
-    _verify_staged(vstage, package)
-    problem = verify_chain(vstage, VERSION_RECORD)
-    if problem is not None:
-        raise PackageError(f"the staged version is not whole: {problem}")
-
-    note_missing(staging, built.missing, _not_found(files))
-    if not _into_the_record(item, lib, staging, of, gone):
-        note_missing(staging, None)           # another run's version
-        return _version_there(item, files)
-    log.info("packager.library.version", item_id=item.id, version_id=vid, package_id=package_id,
-             source_recorded_now=of.new, files=package["checksums"]["files"],
-             bytes=package["checksums"]["bytes"], original=lib.build.original_name)
     vdir = Path(lib.build.version_dir)
-    return Placed(vdir, body, package, _handover(files, package, copies, sid),
-                  original=vdir / lib.build.original_name if lib.build.original_name else None,
-                  stereo=built.stereo)
+
+    # The records name the source record's copies, so they are written with
+    # it: again, where that record moves under this run.
+    def record() -> Placed:
+        of = _source_of(item, lib, files, staging, probe, fixity, now)
+        source, copies = of.record, of.copies
+        sidecars = {sub_id: f"sources/{sid}/{c.name}"
+                    for sub_id, c in _copies_of(built.from_files, copies).items()}
+
+        version = rec.json_bytes(records.version_record(lib, source, probe, now))
+        (vstage / VERSION_RECORD).write_bytes(version)
+        peak = rec.peak_bandwidth(str(vstage), built.manifest["hls"]["master"])
+        package_id = str(uuid.uuid4())
+        body = close_chain(vstage, VERSION_RECORD, version, rec.PACKAGE_DIRS, lambda listed:
+                           records.package_record(
+                               package_id, built, listed, source, probe, sidecars, peak, now,
+                               beside_original=lib.build.original_name is not None))
+        package = json.loads(body)
+        _verify_staged(vstage, package)
+        problem = verify_chain(vstage, VERSION_RECORD)
+        if problem is not None:
+            raise PackageError(f"the staged version is not whole: {problem}")
+
+        note_missing(staging, built.missing, _not_found(files))
+        if not _into_the_record(item, lib, staging, of, gone):
+            note_missing(staging, None)           # another run's version
+            return _version_there(item, files)
+        log.info("packager.library.version", item_id=item.id, version_id=vid,
+                 package_id=package_id, source_recorded_now=of.new,
+                 files=package["checksums"]["files"], bytes=package["checksums"]["bytes"],
+                 original=lib.build.original_name)
+        return Placed(vdir, body, package, _handover(files, package, copies, sid),
+                      original=vdir / lib.build.original_name if lib.build.original_name else None,
+                      stereo=built.stereo)
+
+    return _again_while_moved(item, staging, record)
 
 
 def _not_found(files: list[_SubtitleFile]) -> tuple[str, ...]:
@@ -749,12 +761,23 @@ class _Source:
     staged in <stagingDir>/source/, to be renamed into the record. Else it
     is the one in place, and where `completes` it lacks something that is
     staged there: the copies of `added`, the record that lists them, and
-    the checksums over all of it."""
+    the checksums over all of it — made of the record in place as `read`,
+    its source.json and checksums.sha256."""
     record: dict[str, Any]
     copies: list[SidecarCopy]
     new: bool
     added: tuple[str, ...] = ()
     completes: bool = False
+    read: tuple[bytes, bytes] | None = None
+
+
+class _Moved(PackageError):
+    """The source record in place is not as this run read it: another run
+    writes it, and the completion starts again."""
+
+
+# How often a run reads a source record that keeps changing under it.
+_COMPLETIONS = 4
 
 
 def _source_of(
@@ -780,28 +803,75 @@ def _source_of(
 def _source_into_the_record(
     item: ClaimedItem, lib: ItemLibrary, staging: Path, source: _Source,
 ) -> None:
-    """A source record staged now is renamed into sources/<sourceId>/ (one
-    there with its checksums is kept as it is; an unfinished one fails the
-    run). The one in place gets what it lacks: the copies, never over a
-    file, then source.json, then the checksums. A run that dies in between
-    leaves what the next one finishes (_completion)."""
+    """A source record staged now is renamed into sources/<sourceId>/ (an
+    unfinished one there fails the run). The one in place gets what it lacks:
+    the copies, never over a file, then source.json, then the checksums. A
+    run that dies in between leaves what the next one finishes (_completion).
+
+    Another run may write the same record. _Moved, and the caller starts
+    again, where there is a record in the staged one's place, where the one
+    in place is no longer as this run read it, where a copy's name has other
+    bytes by now, or where the record is not this run's once written."""
     sdir, staged = Path(lib.source.record_dir), staging / "source"
+    sid = lib.source.source_id
     if source.new:
         if not place(staged, sdir):
             if not (sdir / SUMS).is_file():
                 raise PackageError(_unfinished(lib))
-            log.info("packager.library.source_there", item_id=item.id,
-                     source_id=lib.source.source_id)
+            log.info("packager.library.source_there", item_id=item.id, source_id=sid)
+            raise _Moved(f"sources/{sid} was recorded by another run")
         return
     if not source.completes:
         return
+
+    def unmoved() -> None:
+        if _as_it_is(sdir) != source.read:
+            raise _Moved(f"sources/{sid} changed while it was completed")
+
+    unmoved()
     for name in source.added:
-        if not os.path.lexists(sdir / name):     # one a run that died put there
+        there = _digest_at(sdir / name)
+        if there is None:
             os.rename(staged / name, sdir / name)
+        elif there != rec.sha_file(str(staged / name)):      # else a run that died put it there
+            raise _Moved(f"sources/{sid} got another {name} while it was completed")
+    unmoved()                     # again: the copies take their time on a share
+    mine = (staged / records.SOURCE_RECORD).read_bytes(), (staged / SUMS).read_bytes()
     os.replace(staged / records.SOURCE_RECORD, sdir / records.SOURCE_RECORD)
     os.replace(staged / SUMS, sdir / SUMS)
+    if _as_it_is(sdir) != mine:
+        raise _Moved(f"sources/{sid} changed while it was completed")
     log.info("packager.library.source_completed", item_id=item.id,
-             source_id=lib.source.source_id, added=list(source.added) or None)
+             source_id=sid, added=list(source.added) or None)
+
+
+def _as_it_is(sdir: Path) -> tuple[bytes, bytes]:
+    """A source record's source.json and checksums.sha256, their bytes."""
+    return (sdir / records.SOURCE_RECORD).read_bytes(), (sdir / SUMS).read_bytes()
+
+
+def _digest_at(path: Path) -> str | None:
+    """The digest of the file at a path; None where nothing is there, and ""
+    where what is there is no file."""
+    if not os.path.lexists(path):
+        return None
+    if path.is_symlink() or not path.is_file():
+        return ""
+    return rec.sha_file(str(path))
+
+
+def _again_while_moved(item: ClaimedItem, staging: Path, attempt: Callable[[], Placed]) -> Placed:
+    """attempt(), which reads the source record and puts the run into the
+    record; again, what it staged of the source gone, for as long as that
+    record moves under it (_Moved), _COMPLETIONS times in all."""
+    for n in range(1, _COMPLETIONS):
+        try:
+            return attempt()
+        except _Moved as e:
+            log.warning("packager.library.source_moved", item_id=item.id, attempt=n,
+                        error=str(e))
+            shutil.rmtree(staging / "source", ignore_errors=True)
+    return attempt()
 
 
 def _into_the_record(
@@ -818,6 +888,8 @@ def _into_the_record(
     if gone():
         raise TitleGone(item.id)
     _source_into_the_record(item, lib, staging, source)
+    if os.path.lexists(lib.build.version_dir):    # another run's: it may hold the original
+        return False
     vstage = staging / "version"
     if lib.build.original_name is not None:
         move_original_in(Path(item.path), vstage / lib.build.original_name, staging)
@@ -829,7 +901,8 @@ def _into_the_record(
 
 
 def _add_package(
-    item: ClaimedItem, lib: ItemLibrary, inputs: PackageInputs, files: list[_SubtitleFile], *,
+    item: ClaimedItem, lib: ItemLibrary, inputs: PackageInputs,
+    look: Callable[[], list[_SubtitleFile]], *,
     options: PackageOptions, language_whitelist: list[str] | None, keep_original_if_single: bool,
     handoff: str | None, gone: Callable[[], bool],
 ) -> Placed:
@@ -864,9 +937,10 @@ def _add_package(
     version = _holding_its_original(item, lib)
     parts = _package_parts(vdir)
     if COMPLETE in parts:
-        return _version_there(item, files)
+        return _version_there(item, _for_a_finished_version(item, lib))
     if parts:
-        return _complete_add(item, lib, files, version, parts)
+        return _complete_add(item, lib, _for_a_finished_version(item, lib), version, parts)
+    files = look()
     original = Path(item.path)
     _check_original(original, lib.source.size_bytes, lib.source.qh1, "the original")
     if not (sdir / SUMS).is_file():
@@ -1162,10 +1236,15 @@ def _completion(folder: Path, lib: ItemLibrary, files: list[_SubtitleFile]) -> _
     record that lacks nothing is as it is, and `folder` is not made. One
     whose checksums are of it as it was before copies were added to it — a
     run that died between the two — gets the checksums again. Any other that
-    fails its checksums gets nothing written over it: PackageError."""
+    fails its checksums, its own or those of a file they list, gets nothing
+    written over it: PackageError, or _Moved where the record changed while
+    it was read."""
     sdir, sid = Path(lib.source.record_dir), lib.source.source_id
     record, copies = _recorded_source(sdir, sid)
-    data = (sdir / records.SOURCE_RECORD).read_bytes()
+    read = _as_it_is(sdir)
+    data = read[0]
+    if json.loads(data) != record:
+        raise _Moved(f"sources/{sid} changed while it was read")
     listed, bad = rec.read_sums(str(sdir / SUMS))
     said = listed.get(records.SOURCE_RECORD)
     sidecars = list(record.get("sidecars") or [])
@@ -1177,7 +1256,15 @@ def _completion(folder: Path, lib: ItemLibrary, files: list[_SubtitleFile]) -> _
     if not lacking and not cut_short:
         return _Source(record, copies, new=False)
     if not holds and not cut_short:
+        if _as_it_is(sdir) != read:
+            raise _Moved(f"sources/{sid} changed while it was read")
         raise PackageError(f"sources/{sid} fails its checksums: it is not completed")
+    # The files are small — a record's subtitle copies and its probe — and a
+    # damaged one must not be listed as whole again.
+    for name, digest in listed.items():
+        if name != records.SOURCE_RECORD and _digest_at(sdir / name) != f"sha256:{digest}":
+            raise PackageError(f"sources/{sid} holds {name} with other bytes than its checksums "
+                               f"say, or not at all: it is not completed")
     folder.mkdir()
     added: list[str] = []
     n = len(sidecars)
@@ -1193,7 +1280,7 @@ def _completion(folder: Path, lib: ItemLibrary, files: list[_SubtitleFile]) -> _
             # there by a run that died.
             if entry["file"] in {e.get("file") for e in sidecars}:
                 continue
-            if not os.path.lexists(sdir / name) or rec.sha_file(str(sdir / name)) == digest:
+            if _digest_at(sdir / name) in (None, digest):
                 break
         os.rename(draft, folder / name)
         added.append(name)
@@ -1208,13 +1295,13 @@ def _completion(folder: Path, lib: ItemLibrary, files: list[_SubtitleFile]) -> _
         if name in listed:
             continue
         digest = str(e.get("sha256") or "")
-        if name not in added and rec.sha_file(str(sdir / name)) != digest:
+        if name not in added and _digest_at(sdir / name) != digest:
             raise PackageError(f"sources/{sid} holds {name} with other bytes than its record says: "
                                f"it is not completed")
         listed[name] = digest.removeprefix("sha256:")
     sums, _ = rec.checksums([(name, digest, 0) for name, digest in listed.items()])
     (folder / SUMS).write_bytes(sums)
-    return _Source(doc, copies, new=False, added=tuple(added), completes=True)
+    return _Source(doc, copies, new=False, added=tuple(added), completes=True, read=read)
 
 
 def _lacking(item_dir: Path, files: list[_SubtitleFile],
@@ -1268,6 +1355,21 @@ def _subtitles_of(item: ClaimedItem, lib: ItemLibrary) -> list[_SubtitleFile]:
     that came with it — where they are once the original is in a version
     folder."""
     return _subtitle_files(item.subtitle_files, Path(item.path), (Path(lib.source.record_dir),))
+
+
+def _for_a_finished_version(item: ClaimedItem, lib: ItemLibrary) -> list[_SubtitleFile]:
+    """The subtitle files of the item's record for a package that is built
+    already: each with its bytes where one read gets them, for the handover
+    to tell which copy it is. The package needs none of them, so none is
+    waited for and none fails the run."""
+    out = []
+    for f in _subtitles_of(item, lib):
+        try:
+            f = _read_subtitle(f)
+        except OSError as e:
+            log.warning("packager.library.sidecar_not_read", path=str(f.path), why=e.strerror)
+        out.append(f)
+    return out
 
 
 def _handover(
@@ -1433,19 +1535,24 @@ def take_in(item: ClaimedItem, *, gone: Callable[[], bool] = lambda: False) -> P
         (staging / "version").mkdir()
         probe = records.probe_original(original)
         now = utc_now()
-        of = _source_of(item, lib, files, staging, probe, fixity, now)
-        (staging / "version" / VERSION_RECORD).write_bytes(
-            rec.json_bytes(records.version_record(lib, of.record, probe, now)))
-        note_missing(staging, None, _not_found(files))
-        if not _into_the_record(item, lib, staging, of, gone):
-            note_missing(staging, None)       # another run's version
-            return _taken_in_there(item)
+
+        def record() -> Placed:
+            of = _source_of(item, lib, files, staging, probe, fixity, now)
+            (staging / "version" / VERSION_RECORD).write_bytes(
+                rec.json_bytes(records.version_record(lib, of.record, probe, now)))
+            note_missing(staging, None, _not_found(files))
+            if not _into_the_record(item, lib, staging, of, gone):
+                note_missing(staging, None)       # another run's version
+                return _taken_in_there(item)
+            log.info("packager.library.taken_in", item_id=item.id,
+                     version_id=lib.build.version_id, source_recorded_now=of.new,
+                     original=lib.build.original_name)
+            return Placed(vdir, None, None, [], original=vdir / str(lib.build.original_name))
+
+        return _again_while_moved(item, staging, record)
     except Exception:
         remove_staging(staging)
         raise
-    log.info("packager.library.taken_in", item_id=item.id, version_id=lib.build.version_id,
-             source_recorded_now=of.new, original=lib.build.original_name)
-    return Placed(vdir, None, None, [], original=vdir / str(lib.build.original_name))
 
 
 def _taken_in_there(item: ClaimedItem) -> Placed:

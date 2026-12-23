@@ -345,7 +345,9 @@ bytes it read then. No package is made without a file unsaid:
   in the run fails the step the fourth time.
 - **The packager may not read it** (`EACCES`, `EPERM`): it is looked at a
   second time, then the step fails with `a subtitle file can't be read:
-  <why>: <path>`. No wait mends a setting, and the next title goes on.
+  <why>: <path>`. No wait mends a setting, and the next title goes on. So
+  for an error no wait mends: `EINVAL`, `EILSEQ`, `EOVERFLOW`, `EFBIG`,
+  `EBADMSG`, `ENOSYS`, `ENOTSUP`.
 - **It is not there:** it is looked for a second time, then the title is
   packaged without it, and the `done` step's details end with
   `subs_missing=<name>,<name>`.
@@ -989,10 +991,16 @@ that lacks a copy gets more (step 6). A run:
    checksums stays as it is, or gets what it lacked: the copies, never
    over a file, then `source.json`, then `checksums.sha256`, and a run
    that dies between the last two leaves what the next one finishes; one
-   there without checksums, or one that lacks a copy and fails them,
-   fails the run), then,
+   there without checksums fails the run, and so does one that lacks a
+   copy and fails them — `source.json` against its line, and every other
+   file they list against its own), then,
    for an establish or a takein, the original into `version/`, last, then
-   `version/` into `versions/<versionId>/`;
+   `version/` into `versions/<versionId>/`. Another run may write the same
+   source record: where it is there by then, or no longer as this run read
+   it — before the renames, or after them — the run reads it again, with
+   steps 3 to 5 after it, and after four tries fails. No lock is taken: two
+   runs whose renames fall together can leave a record that fails its
+   checksums, which the next run that needs to add to it says;
 7. hands the version to the catalog (`POST /api/items/{id}/packaging-complete`
    with `layout: v2`: the version and package ids, `versionDir`, the
    `.complete` value, `package.json` as written, the source id, the
@@ -1004,6 +1012,10 @@ that lacks a copy gets more (step 6). A run:
    the rest of the staging folder. A refusal
    (409: a stale version; 422: a broken chain) fails the step and leaves
    the version where it is.
+
+A version that is whole and there already — a run whose handover was lost —
+is reported again as it is. It needs no subtitle file: one that can't be
+read by then is neither waited for nor fails the run.
 
 A **takein** writes steps 1, 3, 4 and 6 only, and hands over the version
 with `takenIn: true` and no package (no `packageId`, `complete` or
