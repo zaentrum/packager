@@ -70,7 +70,7 @@ import structlog
 
 from . import library
 from .events import build_consumer, is_retry, parse_envelope, parse_extra_id
-from .katalog import ClaimedExtra, Handover, KatalogClient
+from .katalog import ClaimedExtra, Handover, KatalogClient, Refused, Unavailable
 from .machine import check, checked
 from .packager import (
     PACKAGES_ROOT,
@@ -88,6 +88,7 @@ from .worker import (
     _parse_settings,
     _source_block,
     _with_settings,
+    own_failure,
     reported,
 )
 
@@ -125,6 +126,28 @@ def extra_inbox_dir(extra_id: str) -> Path:
     return _INBOX_ROOT / f"extra-{extra_id}"
 
 
+def _fail_extra(extra_id: str, client: KatalogClient, reason: str) -> None:
+    """worker._fail_item for a run of an extra: record that it failed, but not
+    on an extra that is ready already, where the catalog can say."""
+    extra = None
+    try:
+        extra = client.get_extra(extra_id)
+    except Refused:
+        pass
+    except Unavailable as e:
+        if not e.limited:
+            raise
+    if extra is not None and extra.state in FINISHED_STATES:
+        log.info("packager.extra.already_done", extra_id=extra_id, state=extra.state)
+        return
+    client.upsert_extra_step(extra_id, "failed", error=reason)
+
+
+def _run_failed(extra_id: str, client: KatalogClient, reason: str) -> None:
+    """A run of an extra failed: worker.own_failure, on its step."""
+    own_failure(partial(_fail_extra, extra_id, client, reason[:500]), reason[:500])
+
+
 def _extra_result(
     extra_id: str, client: KatalogClient, hand_over: Callable[[], Handover], details: str,
     finish: Callable[[Handover], object],
@@ -135,8 +158,7 @@ def _extra_result(
             # The extra is gone: there is nothing to record a failure on.
             log.warning("packager.extra.gone", extra_id=extra_id)
             return
-        client.upsert_extra_step(extra_id, "failed",
-                                 error=f"packaging-complete: {handed.error}"[:500])
+        _run_failed(extra_id, client, f"packaging-complete: {handed.error}")
 
     def done() -> bool:
         if client.upsert_extra_step(extra_id, "done", details=details):
@@ -180,7 +202,7 @@ def _package_one_extra(
 ) -> None:
     if extra.library_error is not None:
         log.warning("packager.extra.library_refused", extra_id=extra.id, error=extra.library_error)
-        client.upsert_extra_step(extra.id, "failed", error=extra.library_error[:500])
+        _run_failed(extra.id, client, extra.library_error)
         return
     if extra.library is not None:
         _process_extra_library(extra, client, options)
@@ -192,11 +214,11 @@ def _package_one_extra(
         # The playback service serves an extra's package under its title
         # only: one that names none would never play.
         log.warning("packager.extra.no_parent", extra_id=extra.id)
-        client.upsert_extra_step(extra.id, "failed", error="the extra's record has no parentId")
+        _run_failed(extra.id, client, "the extra's record has no parentId")
         return
     if not extra.path:
         log.warning("packager.extra.no_path", extra_id=extra.id)
-        client.upsert_extra_step(extra.id, "failed", error="the extra's record has no path")
+        _run_failed(extra.id, client, "the extra's record has no path")
         return
 
     inbox = extra_inbox_dir(extra.id)
@@ -206,7 +228,7 @@ def _package_one_extra(
     except ContractError as e:
         check(e, _built_in(extra))
         log.warning("packager.extra.bad_handoff", extra_id=extra.id, error=str(e))
-        client.upsert_extra_step(extra.id, "failed", error=f"transcoder handoff: {e}"[:500])
+        _run_failed(extra.id, client, f"transcoder handoff: {e}")
         return
     library.check_seen(inputs, inbox, {inbox: handoff})
     effective_path = str(inputs.primary.path)
@@ -228,7 +250,7 @@ def _package_one_extra(
         msg = f"source file missing: {effective_path}"
         check(None, _built_in(extra), back=partial(os.path.exists, effective_path))
         log.warning("packager.extra.missing_file", extra_id=extra.id, path=effective_path)
-        client.upsert_extra_step(extra.id, "failed", error=msg)
+        _run_failed(extra.id, client, msg)
         return
 
     # The language settings at claim time, as for an item: the DEFAULT=YES
@@ -262,7 +284,7 @@ def _package_one_extra(
         # the trace; the live package, if any, is as it was.
         check(e, _built_in(extra))
         log.exception("packager.extra.failed", extra_id=extra.id, error=str(e)[:300])
-        client.upsert_extra_step(extra.id, "failed", error=str(e)[:500])
+        _run_failed(extra.id, client, str(e))
         return
     seconds = round(time.monotonic() - t0, 2)
 
@@ -307,7 +329,7 @@ def _process_extra_library(
     assert lib is not None
     if not extra.path:
         log.warning("packager.extra.no_path", extra_id=extra.id)
-        client.upsert_extra_step(extra.id, "failed", error="the extra's record has no path")
+        _run_failed(extra.id, client, "the extra's record has no path")
         return
     handoffs = {p: library.handoff_id(p)
                 for p in (Path(lib.inbox_dir), extra_inbox_dir(extra.id))}
@@ -317,7 +339,7 @@ def _process_extra_library(
     except ContractError as e:
         check(e, _built_in(extra))
         log.warning("packager.extra.bad_handoff", extra_id=extra.id, error=str(e))
-        client.upsert_extra_step(extra.id, "failed", error=f"transcoder handoff: {e}"[:500])
+        _run_failed(extra.id, client, f"transcoder handoff: {e}")
         return
     library.check_seen(inputs, inbox, handoffs)
     # A stale handoff was passed over: the extra's own file goes into the
@@ -328,7 +350,7 @@ def _process_extra_library(
                f"own ({why}): {PACKAGE_EXTRA} (the old handoff is in "
                f"{extra_inbox_dir(extra.id)})")
         log.warning("packager.extra.needs_encode", extra_id=extra.id, why=why)
-        client.upsert_extra_step(extra.id, "failed", error=msg[:500])
+        _run_failed(extra.id, client, msg)
         return
     effective_path = str(inputs.primary.path)
     log.info("packager.extra.start", extra_id=extra.id, kind=extra.kind, title=extra.title,
@@ -337,7 +359,7 @@ def _process_extra_library(
     if not os.path.exists(effective_path):
         check(None, _built_in(extra), back=partial(os.path.exists, effective_path))
         log.warning("packager.extra.missing_file", extra_id=extra.id, path=effective_path)
-        client.upsert_extra_step(extra.id, "failed", error=f"source file missing: {effective_path}")
+        _run_failed(extra.id, client, f"source file missing: {effective_path}")
         return
 
     handoff = handoffs[inbox] if inbox is not None else None
@@ -353,7 +375,7 @@ def _process_extra_library(
     except Exception as e:
         check(e, _built_in(extra))
         log.exception("packager.extra.failed", extra_id=extra.id, error=str(e)[:300])
-        client.upsert_extra_step(extra.id, "failed", error=str(e)[:500])
+        _run_failed(extra.id, client, str(e))
         return
     seconds = round(time.monotonic() - t0, 2)
 

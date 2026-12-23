@@ -554,7 +554,7 @@ def _package_one(
 ) -> None:
     if item.library_error is not None:
         log.warning("packager.item.library_refused", item_id=item.id, error=item.library_error)
-        client.upsert_step(item.id, "failed", error=item.library_error[:500])
+        _run_failed(item.id, client, item.library_error)
         return
     if item.library is not None:
         _process_library(item, client, options)
@@ -566,7 +566,7 @@ def _package_one(
     except ContractError as e:
         check(e, _built_in(item))
         log.warning("packager.item.bad_handoff", item_id=item.id, error=str(e))
-        client.upsert_step(item.id, "failed", error=f"transcoder handoff: {e}"[:500])
+        _run_failed(item.id, client, f"transcoder handoff: {e}")
         return
     library.check_seen(inputs, inbox, {inbox: handoff})
     if inputs.kind == "original" and client.get_steps(item.id).get(TRANSCODE_STEP) == "done":
@@ -574,9 +574,9 @@ def _package_one(
         # renditions that were encoded for it.
         check(None, _built_in(item), back=partial(library.has_handoff, inbox))
         log.warning("packager.item.handoff_missing", item_id=item.id)
-        client.upsert_step(item.id, "failed", error=(
+        _run_failed(item.id, client, (
             f"the transcode step is done, but its handoff is not in {inbox}: "
-            f"transcode the item again")[:500])
+            f"transcode the item again"))
         return
     effective_path = str(inputs.primary.path)
     log.info(
@@ -597,7 +597,7 @@ def _package_one(
         msg = f"source file missing: {effective_path}"
         check(None, _built_in(item), back=partial(os.path.exists, effective_path))
         log.warning("packager.item.missing_file", item_id=item.id, path=effective_path)
-        client.upsert_step(item.id, "failed", error=msg)
+        _run_failed(item.id, client, msg)
         return
 
     # Fetch the language whitelist + anime fallback at claim time so
@@ -646,7 +646,7 @@ def _package_one(
         # logged the trace; surface the message into the audit row so
         # ops can see why it failed without grepping pod logs.
         log.exception("packager.item.failed", item_id=item.id, error=str(e)[:300])
-        client.upsert_step(item.id, "failed", error=str(e)[:500])
+        _run_failed(item.id, client, str(e))
         return
 
     # `package_item` returns the manifest dict on success and raises on
@@ -710,8 +710,7 @@ def _item_result(
             # The title is gone: there is nothing to record a failure on.
             log.warning("packager.item.gone", item_id=item_id, step=step)
             return
-        client.upsert_step(item_id, "failed", error=f"packaging-complete: {handed.error}"[:500],
-                           step=step)
+        _run_failed(item_id, client, f"packaging-complete: {handed.error}", step=step)
 
     def done() -> bool:
         if leave_step or client.upsert_step(item_id, "done", details=details, step=step):
@@ -763,7 +762,7 @@ def _process_library(
     if not library.restore_original(staging):
         check(None, _built_in(item))
         log.error("packager.item.original_in_staging", item_id=item.id, staging=str(staging))
-        client.upsert_step(item.id, "failed", error=library.kept(staging)[:500])
+        _run_failed(item.id, client, library.kept(staging))
         return
     original = library.original_at(item)
     legacy_inbox = _INBOX_ROOT / item.id
@@ -773,7 +772,7 @@ def _process_library(
     except ContractError as e:
         check(e, _built_in(item))
         log.warning("packager.item.bad_handoff", item_id=item.id, error=str(e))
-        client.upsert_step(item.id, "failed", error=f"transcoder handoff: {e}"[:500])
+        _run_failed(item.id, client, f"transcoder handoff: {e}")
         return
     library.check_seen(inputs, inbox, handoffs)
     handoff = handoffs[inbox] if inbox is not None else None
@@ -792,7 +791,7 @@ def _process_library(
             msg = (f"transcoder handoff: {inputs.passed_over}: {REENCODE} (the transcode step is "
                    f"done, and the only handoff is the old one in {legacy_inbox})")
         log.warning("packager.item.handoff_missing", item_id=item.id)
-        client.upsert_step(item.id, "failed", error=msg[:500])
+        _run_failed(item.id, client, msg)
         return
     effective_path = str(inputs.primary.path)
     log.info("packager.item.start", item_id=item.id, title=item.title, type=item.type,
@@ -801,7 +800,7 @@ def _process_library(
     if not os.path.exists(effective_path):
         check(None, _built_in(item), back=partial(os.path.exists, effective_path))
         log.warning("packager.item.missing_file", item_id=item.id, path=effective_path)
-        client.upsert_step(item.id, "failed", error=f"source file missing: {effective_path}")
+        _run_failed(item.id, client, f"source file missing: {effective_path}")
         return
 
     settings = client.settings()
@@ -821,7 +820,7 @@ def _process_library(
     except Exception as e:
         check(e, _built_in(item))
         log.exception("packager.item.failed", item_id=item.id, error=str(e)[:300])
-        client.upsert_step(item.id, "failed", error=str(e)[:500])
+        _run_failed(item.id, client, str(e))
         return
     seconds = round(time.monotonic() - t0, 2)
 
@@ -849,7 +848,7 @@ def _process_library(
         if newer is None:
             log.warning("packager.item.unknown", item_id=item.id)
         elif newer.library is not None and newer.library.build.version_id == lib.build.version_id:
-            client.upsert_step(item.id, "failed", error=(
+            _run_failed(item.id, client, (
                 f"version {lib.build.version_id} is of an earlier encode, and the record "
                 f"still names it as the one to build"))
         else:
@@ -913,7 +912,7 @@ def _process_takein(item: ClaimedItem, client: KatalogClient) -> None:
 def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
     if item.library_error is not None:
         log.warning("packager.takein.library_refused", item_id=item.id, error=item.library_error)
-        client.upsert_step(item.id, "failed", error=item.library_error[:500], step=TAKEIN_STEP)
+        _run_failed(item.id, client, item.library_error, step=TAKEIN_STEP)
         return
     lib = item.library
     if lib is not None and library.recorded_takein(lib):
@@ -933,7 +932,7 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
     if not library.restore_original(staging):
         check(None, _built_in(item))
         log.error("packager.item.original_in_staging", item_id=item.id, staging=str(staging))
-        client.upsert_step(item.id, "failed", error=library.kept(staging)[:500], step=TAKEIN_STEP)
+        _run_failed(item.id, client, library.kept(staging), step=TAKEIN_STEP)
         return
     original = library.original_at(item)
     log.info("packager.takein.start", item_id=item.id, title=item.title, type=item.type,
@@ -941,8 +940,7 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
     if not os.path.exists(original):
         check(None, _built_in(item), back=partial(os.path.exists, original))
         log.warning("packager.item.missing_file", item_id=item.id, path=original)
-        client.upsert_step(item.id, "failed", error=f"source file missing: {original}",
-                           step=TAKEIN_STEP)
+        _run_failed(item.id, client, f"source file missing: {original}", step=TAKEIN_STEP)
         return
 
     if client.upsert_step(item.id, "in_progress", step=TAKEIN_STEP) is None:
@@ -958,7 +956,7 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
     except Exception as e:
         check(e, _built_in(item))
         log.exception("packager.takein.failed", item_id=item.id, error=str(e)[:300])
-        client.upsert_step(item.id, "failed", error=str(e)[:500], step=TAKEIN_STEP)
+        _run_failed(item.id, client, str(e), step=TAKEIN_STEP)
         return
     seconds = round(time.monotonic() - t0, 2)
     payload = library.version_payload(lib, placed,
@@ -991,6 +989,31 @@ def _fail_item(item_id: str, client: KatalogClient, step: str, reason: str) -> N
         log.info("packager.item.already_done", item_id=item_id, status=status, step=step)
         return
     client.upsert_step(item_id, "failed", error=reason, step=step)
+
+
+def own_failure(record: Callable[[], object], error: str) -> None:
+    """Record a run's own failure with `record` (_fail_item,
+    extras._fail_extra), which writes nothing over a step another run of the
+    title has finished: two runs share a title's staging folder, and the
+    slower one fails on what the faster one took away. Where the catalog
+    can't say how the step stands, or does not take the failure, the run's
+    message waits, and that alone is done again, the question first: the run
+    is not."""
+    again = partial(own_failure, record, error)
+    try:
+        record()
+    except Unrecorded as e:
+        raise Unrecorded(e.reason, again, failure=True, limited=e.limited, error=e.error,
+                         left_running=e.left_running) from e
+    except Unavailable as e:
+        raise Unrecorded(e.reason, again, failure=True, limited=e.limited, error=error) from e
+
+
+def _run_failed(
+    item_id: str, client: KatalogClient, reason: str, *, step: str = PACKAGE_STEP,
+) -> None:
+    """A run of an item failed: own_failure, on its step."""
+    own_failure(partial(_fail_item, item_id, client, step, reason[:500]), reason[:500])
 
 
 def reported(word: str, waiting: str | None, runs: str,

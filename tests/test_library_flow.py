@@ -222,6 +222,10 @@ class Catalog:
     def get_steps(self, _id: str) -> dict:
         return dict(self.steps)
 
+    def get_extra(self, _id: str) -> None:
+        """Asked before a run records a failure: no extra is ready here."""
+        return None
+
     def upsert_step(self, _id: str, status: str, **kw: object) -> bool:
         self.written.append((status, kw))
         return True
@@ -564,7 +568,7 @@ def test_a_blocked_item_fails_with_the_catalogs_words(binaries: Binaries, share:
     record["library"] = {"contract": 1, "blocked": reason}
     catalog = Catalog()
     run(record, catalog)
-    assert catalog.written == [("failed", {"error": reason})]
+    assert catalog.written == [("failed", {"error": reason, "step": "package"})]
     assert binaries.builds == 0 and not share.lib.joinpath("movies").exists()
 
 

@@ -130,6 +130,15 @@ the mount: /var/lib/katalog is empty or not there)`. Below the store or the
 work tree a run makes folders one level at a time, so one that goes away
 during a run is not made again.
 
+On library v2, what a finished version, extra or source record goes into
+(`movies/<aa>/<itemId>/…`), and the folder an original goes back to, are made
+only while what is to be renamed there is still beside them, each level in
+the folder opened before it, never by its path. So a share that goes just
+then gets nothing in its empty mount point. That is how a new, empty library
+is told from a missing share: a library root that holds the arrivals gets
+the work tree, and everything else is made beside what a run staged there; a
+root that holds nothing gets nothing.
+
 Check the mount first, and bring back a share that is gone. Only a volume
 that is mounted, is the right one and holds nothing at all needs a hand: put
 the store's folder on it once, writable for the workers' user:
@@ -152,6 +161,12 @@ step with its error. A path that is still not there, anywhere else, fails it
 at once, and so does a run whose error names no path, such as one of ffmpeg or
 shaka-packager. A handoff that was seen and is then not found is waited for in
 the same way: neither the original nor another file is packaged in its place.
+
+No run records a failure on a step that is finished, or on an extra that is
+`ready`: two runs of one title share its staging folder, and the slower one
+fails on what the faster one took away. Where the catalog can't say how the
+step stands, the event waits, and only that is asked again: the run is not
+made again.
 
 An event whose run met a full disk waits too, while less than 10 GiB are free
 after its own files went, or less than a twentieth of the disk where that is
