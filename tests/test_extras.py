@@ -143,6 +143,8 @@ class Binaries:
         monkeypatch.setattr(pk, "_prepare_source", self._prepare)
         monkeypatch.setattr(pk, "_run_shaka_packager", self._shaka)
         monkeypatch.setattr(pk, "_generate_trickplay", self._sprites)
+        # Its stand-ins' playlists are no film's length (test_half_a_film).
+        monkeypatch.setattr(pk, "_check_lengths", lambda _hls, _renditions: None)
 
     @staticmethod
     def _prepare(_src, _probe, tmpdir: Path, **kw):
