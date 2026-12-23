@@ -71,6 +71,7 @@ import threading
 import time
 import unicodedata
 import zlib
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -83,7 +84,7 @@ import structlog
 from . import hdr10, hls, regions
 from . import libv2_records as rec
 from .fonts import font_format, font_names
-from .machine import NotReady, make_below, make_folder
+from .machine import STORAGE_WORDS, NotReady, make_below, make_folder, run_tool, storage_fails
 from .renditions import (
     PACKAGE_EXTRA,
     REENCODE,
@@ -456,6 +457,81 @@ class PackageError(RuntimeError):
     .failed so operators can see what went wrong."""
 
 
+# What a package lacks that its title has, under the names a done step's
+# details give them, in their order; a file's name may hold anything, so the
+# names come last.
+LACKS = ("hdr10", "fonts_left_out", "subs_left_out", "subs_missing")
+
+
+def lacking(found: dict[str, list[str]]) -> dict[str, list[str]]:
+    """What of `found` a package lacks, by the names of LACKS in their
+    order."""
+    return {name: found[name] for name in LACKS if found.get(name)}
+
+# A tool's words where the machine is at fault, not the file it read: these
+# fail the run, and machine.check says what becomes of it.
+_NOT_THE_FILES = tuple(os.strerror(n) for n in (errno.ENOSPC, errno.EDQUOT, errno.EROFS,
+                                                errno.EACCES))
+
+
+def _blame(what: str, said: str, *paths: Path) -> None:
+    """Raise where a tool's failure, in its words `said`, is not the fault of
+    the file it failed on: NotReady where the storage fails (the tool says
+    so, or one of `paths` can't be read here either) or there is no memory,
+    PackageError where there is no room or it may not write. Returns where
+    the failure is the file's."""
+    if os.strerror(errno.ENOMEM) in said:
+        raise NotReady(f"{what}: no memory", limited=True)
+
+    def still() -> str | None:
+        return next((why for p in paths if (why := storage_fails(p))), None)
+
+    why = next((words for words in STORAGE_WORDS if words in said), None) or still()
+    if why is not None:
+        raise NotReady(f"{what}: {why}", still, moment=True)
+    if any(words in said for words in _NOT_THE_FILES):
+        raise PackageError(f"{what}: {said[-500:]}")
+
+
+class _ToolFailed(PackageError):
+    """A tool that failed twice on a file the storage gives: it can't read
+    it (`why`)."""
+
+    def __init__(self, what: str, why: str) -> None:
+        super().__init__(f"{what}: {why}")
+        self.why = why
+
+
+def _tool_said(error: Exception) -> str:
+    """What a tool's run that raised says of why."""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"{error.cmd[0]} ran over {round(error.timeout)} s: killed"
+    if isinstance(error, subprocess.CalledProcessError):
+        said = error.stderr if isinstance(error.stderr, str) else ""
+        return f"{error.cmd[0]} exited {error.returncode}: {said.strip()[-500:]}"
+    return str(error)
+
+
+T = TypeVar("T")
+
+
+def _by_tool(what: str, path: Path, run: Callable[[], T]) -> T:
+    """run(), a tool's read of the file at `path`, and once more where it
+    fails: a tool that fails is not "there is none". A storage that fails it
+    is waited for (_blame); a tool that fails twice raises _ToolFailed. One
+    that can't be started raises as it is (machine.check)."""
+    for last in (False, True):
+        try:
+            return run()
+        except (subprocess.SubprocessError, ValueError, rec.AttachmentTimeout) as e:
+            why = _tool_said(e)
+            _blame(what, why, path)
+            if last:
+                raise _ToolFailed(what, why) from e
+            log.warning("packager.tool.retry", what=what, path=str(path), error=why[-300:])
+    raise AssertionError("unreached")
+
+
 def _run_ffmpeg_capturing(label: str, args: list[str], timeout: float | None = None) -> None:
     """Run an ffmpeg invocation capturing stderr so failures surface
     the actual diagnostic instead of the bare exit code.
@@ -518,13 +594,13 @@ def package_item(
     manifest_extra: dict[str, Any] | None = None,
     stereo: StereoLoudness | None = None,
     missing: list[str] | None = None,
-    not_found: list[str] | None = None,
+    lacks: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """Package one item synchronously. Returns the written manifest; a
     `stereo` given is set to what the stereo loudness did (StereoLoudness),
     a `missing` given gets the listed renditions the package lacks
-    (Built.missing), and a `not_found` given the names of the subtitle files
-    that are not there.
+    (Built.missing), and a `lacks` given what else it lacks that the title
+    has (Built.lacks).
 
     The new package is built in the item folder's staging folder and
     swapped in only once it is complete; until then an existing package
@@ -590,7 +666,9 @@ def package_item(
     # Everything below writes into the staging folder; the live package,
     # if there is one, plays on until _swap_in.
     stage = out_root / STAGING_DIR
-    sub_files = [_looked_at(f) for f in _subtitle_files(subtitle_files, Path(source_path))]
+    outside: list[str] = []
+    sub_files = [_looked_at(f)
+                 for f in _subtitle_files(subtitle_files, Path(source_path), outside=outside)]
 
     try:
         _open_staging(out_root, options.old_package_grace_seconds)
@@ -601,7 +679,7 @@ def package_item(
             title=title, year=year, series_title=series_title,
             season_number=season_number, episode_number=episode_number, tmdb_id=tmdb_id,
             track_languages=track_languages, subtitle_files=sub_files,
-            trickplay=trickplay, manifest_extra=manifest_extra,
+            trickplay=trickplay, manifest_extra=manifest_extra, outside=outside,
         )
         manifest = built.manifest
         _write_atomic(stage / MANIFEST_FILE, json.dumps(manifest, indent=2).encode())
@@ -615,13 +693,16 @@ def package_item(
             vars(stereo).update(vars(built.stereo))
         if missing is not None:
             missing.extend(built.missing)
-        if not_found is not None:
-            not_found.extend(f.path.name for f in sub_files if f.gone)
+        if lacks is not None:
+            lacks.update(built.lacks)
         log.info("packager.complete", item_id=item_id, dir=str(out_root),
                  replaced=[p.name for p in replaced] or None)
         _remove_after(replaced, options.old_package_grace_seconds)
         return manifest
 
+    except NotReady:        # a wait is no failure: only the staging folder goes
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
     except Exception as e:
         # The live package is as it was (a swap that fails moves it back);
         # only this run's staging folder goes.
@@ -690,12 +771,14 @@ class Built:
     by subtitle id ("sub3"); and what the stereo loudness did (in no record:
     the done step's details). missing: the renditions the handoff lists that
     the package lacks because their file is not there or can't be read or
-    remuxed, by the list's names."""
+    remuxed, by the list's names. lacks: what else the title has and the
+    package lacks, by the step details' names (LACKS)."""
     manifest: dict[str, Any]
     probe: _Probe
     from_files: dict[str, _SubtitleFile]
     stereo: StereoLoudness | None = None
     missing: tuple[str, ...] = ()
+    lacks: dict[str, list[str]] = field(default_factory=dict)
 
 
 def build_package(
@@ -719,6 +802,7 @@ def build_package(
     trickplay: bool = True,
     manifest_extra: dict[str, Any] | None = None,
     codecs: tuple[str, ...] = VIDEO_CODECS,
+    outside: list[str] | None = None,
 ) -> Built:
     """Build one package into `stage`, a folder the caller made and owns:
     hls/ (the media playlists, the master), subs/ and trickplay/. Writes
@@ -726,8 +810,8 @@ def build_package(
     passes them (see there). `codecs` are the video codecs a rendition may
     have: v0 in another fails the run, a lower rung in another is left out.
     `subtitle_files` are the record's entries the caller took
-    (_subtitle_files) and looked at (_looked_at). Raises on any failure,
-    leaving what it wrote."""
+    (_subtitle_files) and looked at (_looked_at), `outside` the names of
+    those it did not take. Raises on any failure, leaving what it wrote."""
     src = inputs.primary.path
     segment_seconds = inputs.segment_seconds or options.segment_seconds
     probe = _ffprobe(src)
@@ -807,16 +891,20 @@ def build_package(
                 videos.append(staged)
         # On the remux's origin (_origin): the first video frame at 0, or
         # where the contract puts it.
+        subs_left_out = list(outside or [])
+        fonts_left_out: list[str] = []
         subtitle_meta = _extract_subtitles(
             src, probe, stage / "subs",
             visible_indices=sub_visible,
             timeline=inputs.primary.timeline,
             ts_offset=inputs.timestamp_offset,
+            left_out=subs_left_out,
         )
         converted = _convert_subtitle_files(
             sub_files, stage / "subs", tmpdir,
             first=len(probe.subtitles), visible_indices=sub_visible,
             shift=_file_shift(inputs.primary.timeline, inputs.timestamp_offset, probe),
+            left_out=subs_left_out,
         )
         # subN of a file is numbered on from the source's own tracks, in
         # the order of the files (a file that failed keeps its number).
@@ -826,7 +914,7 @@ def build_package(
         # The fonts the original carries, which its styled subtitles are
         # drawn with: the original's own, as a transcoder's encode of it
         # (v0) carries none.
-        font_meta = _extract_fonts(Path(source_path), stage / "subs", tmpdir)
+        font_meta = _extract_fonts(Path(source_path), stage / "subs", tmpdir, fonts_left_out)
         audio_language = (_track_language(probe.audio[default_audio])
                           if default_audio is not None else None)
         default_subtitle = _pick_default_subtitle(subtitle_meta, audio_language)
@@ -835,12 +923,13 @@ def build_package(
         log.info("packager.subs.default", audio_language=audio_language,
                  subtitle=subtitle_meta[default_subtitle]["id"]
                  if default_subtitle is not None else None)
+        hdr10_found = _hdr10_metadata(inputs, probe, Path(source_path), videos)
         video_meta, audio_meta, surround_meta = _run_shaka_packager(
             packaging_source, videos, audio_meta, surround_meta, stage,
             segment_seconds=segment_seconds,
             hls_subtitles=options.hls_subtitles,
             subtitle_meta=subtitle_meta,
-            hdr10_metadata=_hdr10_metadata(inputs, probe, Path(source_path), videos),
+            hdr10_metadata=hdr10_found,
         )
 
     # Trickplay runs against the original source — only 1 frame
@@ -911,7 +1000,13 @@ def build_package(
     # fails the run before anything is put in place or handed over.
     check_made_from(inputs.contract.get("source"), Path(source_path),
                     PACKAGE_EXTRA if item_type == "extra" else REENCODE)
-    return Built(manifest, probe, from_files, stereo, tuple(missing))
+    found = {
+        "hdr10": ["partial"] if hdr10_found is not None and hdr10_found.partial else [],
+        "fonts_left_out": fonts_left_out,
+        "subs_left_out": subs_left_out,
+        "subs_missing": [f.path.name for f in sub_files if f.gone],
+    }
+    return Built(manifest, probe, from_files, stereo, tuple(missing), lacking(found))
 
 
 def _open_staging(out_root: Path, grace_seconds: float) -> Path:
@@ -1203,7 +1298,7 @@ def _write_failed(out_root: Path, error: Exception) -> None:
 
 
 def _ffprobe(path: Path) -> _Probe:
-    out = subprocess.run(
+    out = run_tool(
         [
             "ffprobe",
             "-v", "error",
@@ -1212,6 +1307,7 @@ def _ffprobe(path: Path) -> _Probe:
             "-show_streams",
             str(path),
         ],
+        reads=(path,),
         capture_output=True,
         check=True,
         text=True,
@@ -1252,10 +1348,12 @@ def probe_source(path: Path) -> dict[str, Any]:
     the transcoder's renditions.json source block: ffprobe's codec name
     and the picture's coded size (`codec`, `width`, `height`), the
     container's duration and overall bit rate (`durationMs`, `bitRate`).
-    What ffprobe can't tell is left out; {} when the file can't be probed."""
+    What ffprobe can't tell is left out; {} when the file can't be probed, or
+    not read: the package is in its place by then, and a wait would build it
+    again."""
     try:
         probe = _ffprobe(path)
-    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+    except (OSError, ValueError, subprocess.CalledProcessError, NotReady) as e:
         log.warning("packager.source_probe_failed", path=str(path), error=str(e)[:200])
         return {}
     out: dict[str, Any] = {}
@@ -1451,14 +1549,13 @@ def _probe_of_source(packaged: Path, source: Path) -> _Probe | None:
     """The source's own probe when the packaged file (v0) is the
     transcoder's encode of it, for _source_ordinals: the trackLanguages
     ordinals count the source's tracks. None when v0 is the source, or the
-    source can't be probed (gone, unreadable)."""
-    if packaged == source or not source.exists():
+    source is not there. A probe that fails is not "there is none", or the
+    languages would go to other tracks: a storage that fails it is waited for,
+    and a file that fails it twice fails the run (_by_tool)."""
+    what = "the original's tracks can't be read"
+    if packaged == source or not _is_there(what, source):
         return None
-    try:
-        return _ffprobe(source)
-    except (OSError, ValueError, subprocess.CalledProcessError) as e:
-        log.warning("packager.source_probe_failed", path=str(source), error=str(e)[:200])
-        return None
+    return _by_tool(what, source, lambda: _ffprobe(source))
 
 
 # The tags that name no language: undetermined, and no linguistic content
@@ -1924,8 +2021,8 @@ def _measure_loudness(path: Path, filters: str = "", *, true_peak: bool = False,
             *_SIGNAL_INPUT, "-i", str(path), "-map", "0:a:0",
             "-af", f"{filters},{meter}" if filters else meter, "-f", "null", "-"]
     try:
-        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
+        result = run_tool(args, reads=(path,), capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         log.warning("packager.loudness.failed", path=str(path), error=str(e)[:200])
         return None
@@ -1996,8 +2093,8 @@ def _lift_makeup(signal: Path, gain: float, level: float, retime: bool = False,
             "-filter_complex", graph, "-map", "[m0]", "-f", "null", "-", "-map", "[m1]",
             "-f", "null", "-"]
     try:
-        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
+        result = run_tool(args, reads=(signal,), capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         log.warning("packager.loudness.failed", path=str(signal), error=str(e)[:200])
         return None
@@ -2048,11 +2145,11 @@ def _audio_timing(path: Path, stream: str) -> dict[str, Any] | None:
     """An audio stream's timing as ffprobe reads it from its container: its
     time base, first timestamp, length and packets."""
     try:
-        out = subprocess.run(
+        out = run_tool(
             ["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
              "stream=time_base,start_pts,duration_ts,nb_frames", "-of", "json", str(path)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
-            stdin=subprocess.DEVNULL, timeout=120)
+            reads=(path,), capture_output=True, text=True, encoding="utf-8", errors="replace",
+            check=True, stdin=subprocess.DEVNULL, timeout=120)
         streams = json.loads(out.stdout).get("streams") or []
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -2108,6 +2205,8 @@ def _lift_stereo(probe: _Probe, signals: dict[int, Path], transmuxed: Path,
         try:
             done = _lift_one(i, probe.audio[i], signal, transmuxed, target, timeout=timeout,
                              lead=lead)
+        except NotReady:        # a failing storage is waited for, not a lift's doing
+            raise
         except Exception as e:  # a failed lift costs its track the lift, never the package
             log.warning("packager.stereo.lift_failed", track=i,
                         error=f"{type(e).__name__}: {e}"[:300])
@@ -2569,9 +2668,9 @@ def _head_copy_off(made: Path, probe: _Probe) -> str | None:
     sees a copy cut short or retimed, not one of the right length that
     doesn't decode."""
     try:
-        out = subprocess.run(
+        out = run_tool(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=duration", "-of", "json", str(made)],
+             "stream=duration", "-of", "json", str(made)], reads=(made,),
             capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL, timeout=120)
         streams = json.loads(out.stdout).get("streams") or []
     except (OSError, ValueError, subprocess.SubprocessError) as e:
@@ -2658,6 +2757,8 @@ def _whole_record_input(path: Path, stream_index: int | None, tmpdir: Path,
     url = f"concat:{head}|subfile,,start,{rest},end,0,,:{source}"
     try:
         differ = _first_packets_differ(source, url)
+    except NotReady:                    # a failing storage is waited for, not the proof's doing
+        raise
     except Exception as e:              # nothing in the proof fails a package: not proven
         differ = f"the proof failed: {type(e).__name__}: {str(e)[:160]}"
     if differ is not None:
@@ -2676,13 +2777,13 @@ def _first_packets_differ(source: str, url: str) -> str | None:
     only through the SeekHead the head makes a Void."""
     def first(url: str) -> list[tuple[Any, ...]] | None:
         try:
-            out = subprocess.run(
+            out = run_tool(
                 ["ffprobe", "-v", "error", "-read_intervals", f"%+#{_PROOF_PACKETS + 8}",
                  "-show_entries", "packet=stream_index,pts_time,size,data_hash:stream=index"
                  ":stream_disposition=attached_pic", "-show_data_hash", "md5", "-of", "json",
                  url],
-                capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL,
-                timeout=120)
+                reads=(Path(source),), capture_output=True, text=True, check=True,
+                stdin=subprocess.DEVNULL, timeout=120)
             got = json.loads(out.stdout)
         except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
             return None
@@ -2707,12 +2808,13 @@ def _whole_hvcc(path: Path, stream_index: int | None, out: Path) -> bytes | None
     """The hvcC FFmpeg's MP4 muxer builds from the first packet's parameter
     sets (that packet copied through Annex B); None where it holds none."""
     try:
-        subprocess.run(
+        run_tool(
             ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", str(path),
              "-map", f"0:{stream_index}" if stream_index is not None else "0:v:0",
              "-c:v", "copy", "-bsf:v", "hevc_mp4toannexb", "-tag:v", "hvc1", "-frames:v", "1",
              "-an", "-sn", "-dn", "-f", "mp4", str(out)],
-            capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=120)
+            reads=(path,), capture_output=True, check=True, stdin=subprocess.DEVNULL,
+            timeout=120)
         record = _codec_private(out, 0)
     except (OSError, subprocess.SubprocessError) as e:
         log.warning("packager.hevc.record_failed", path=str(path), error=str(e)[:200])
@@ -2869,11 +2971,11 @@ def _codec_private(path: Path, stream_index: int | None) -> bytes | None:
     record), as ffprobe dumps it; None without one, or when it can't be
     read."""
     try:
-        out = subprocess.run(
+        out = run_tool(
             ["ffprobe", "-v", "error", "-select_streams",
              str(stream_index) if stream_index is not None else "v:0",
              "-show_entries", "stream=extradata_size,extradata", "-show_data",
-             "-print_format", "json", str(path)],
+             "-print_format", "json", str(path)], reads=(path,),
             capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL, timeout=120)
         streams = json.loads(out.stdout).get("streams") or []
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as e:
@@ -3683,6 +3785,7 @@ def _extract_subtitles(
     visible_indices: set[int] | None = None,
     timeline: str = "normalize",
     ts_offset: float = 0.0,
+    left_out: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Extract every embedded subtitle stream as a sidecar file in
     `subs_dir/`. Text codecs (subrip, ass, mov_text, etc) get
@@ -3712,7 +3815,13 @@ def _extract_subtitles(
     that fails while ffmpeg sets its outputs up keeps an attempt of its
     own (_SETUP_FAILS): DVB tracks so are never extracted, as ffmpeg can't
     write them. VobSub tracks are mkvextract's, all of them in one more
-    read of the source (_extract_vobsubs), a Matroska one only.
+    read of the source (_extract_vobsubs), a Matroska one only. A storage
+    that fails a run is waited for (_blame), never a track left out; a
+    track ffmpeg can't extract was tried twice, in the pass and alone, or
+    alone twice.
+
+    `left_out` given gets the name of every track the package lacks, its
+    entry's id, and of every styled original, subN.ass.
 
     Returns the list of subtitle entries for the manifest. Each
     entry carries `format` so the catalog (and downstream clients)
@@ -3747,8 +3856,11 @@ def _extract_subtitles(
                if outputs > 1 else None)
     styled = {c.index for c in together if c.styled} if written is not None else set()
     if written is None:
-        written = {c.index for c in together
-                   if _extract_alone(src, subs_dir, c, codecs[c.index], timeout, origin(c))}
+        def alone(c: _Sidecar) -> bool:
+            return _extract_alone(src, subs_dir, c, codecs[c.index], timeout, origin(c))
+
+        # Where there was no pass, a track's first run is its own: one more.
+        written = {c.index for c in together if alone(c) or (outputs <= 1 and alone(c))}
         styled = {c.index for c in together if c.styled and c.index in written
                   and _extract_styled(src, subs_dir, c, timeout, origin(c))}
     written |= _extract_vobsubs(src, subs_dir, [c for c in sidecars if c.format == "vobsub"],
@@ -3773,6 +3885,10 @@ def _extract_subtitles(
             _shift_vobsub(subs_dir / c.name, _raw_shift(timeline, ts_offset, probe), c.index)
         if c.index in styled:
             _clip_before_zero(subs_dir / str(c.styled), STYLED_FORMAT, c.index)
+    if left_out is not None:
+        left_out.extend(f"sub{c.index}" for c in sidecars if c.index not in written)
+        left_out.extend(f"sub{c.index}.ass" for c in sidecars
+                        if c.styled and c.index in written and c.index not in styled)
     out: list[dict[str, Any]] = []
     for c, s in zip(sidecars, probe.subtitles, strict=True):
         if c.index not in written:
@@ -3833,8 +3949,8 @@ def _extract_together(src: Path, subs_dir: Path, sidecars: list[_Sidecar],
             names.append(c.styled)
     t0 = time.monotonic()
     try:
-        result = subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                timeout=timeout)
+        result = run_tool(args, reads=(src,), capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         for name in names:
             (subs_dir / name).unlink(missing_ok=True)
@@ -3852,6 +3968,7 @@ def _extract_together(src: Path, subs_dir: Path, sidecars: list[_Sidecar],
                 error=stderr[-500:] or None)
     for name in names:
         (subs_dir / name).unlink(missing_ok=True)
+    _blame("the subtitles can't be extracted", stderr, src)
     return None
 
 
@@ -3879,9 +3996,11 @@ def _extract_vobsubs(src: Path, subs_dir: Path, cs: list[_Sidecar],
             failed(c, "mkvextract is not installed")
         return set()
     try:
-        ident = json.loads(subprocess.run(["mkvmerge", "-J", str(src)], check=True,
-                                          capture_output=True, text=True).stdout)
+        ident = json.loads(run_tool(["mkvmerge", "-J", str(src)], reads=(src,), check=True,
+                                    capture_output=True, text=True).stdout)
     except (subprocess.CalledProcessError, ValueError) as e:
+        said = f"{getattr(e, 'stdout', '') or ''}{getattr(e, 'stderr', '') or ''}"
+        _blame("the VobSub tracks can't be read", said, src)
         for c in cs:
             failed(c, f"mkvmerge -J: {e}")
         return set()
@@ -3917,8 +4036,8 @@ def _extract_vobsubs(src: Path, subs_dir: Path, cs: list[_Sidecar],
     # Run in the folder, with bare names: mkvextract makes what is missing of
     # an output's path, the whole way down.
     # Exit code 1 is mkvextract's warning: what it wrote is checked below.
-    run = subprocess.run(["mkvextract", str(src), "tracks", *specs], cwd=str(subs_dir),
-                         capture_output=True, text=True)
+    run = run_tool(["mkvextract", str(src), "tracks", *specs], reads=(src,), cwd=str(subs_dir),
+                   capture_output=True, text=True)
     out: set[int] = set()
     for c, pair in attempted:
         if all(p.is_file() and p.stat().st_size > 0 for p in pair):
@@ -3927,6 +4046,7 @@ def _extract_vobsubs(src: Path, subs_dir: Path, cs: list[_Sidecar],
         failed(c, f"mkvextract exited {run.returncode}: {(run.stdout + run.stderr).strip()[-300:]}")
         for p in pair:
             p.unlink(missing_ok=True)
+        _blame("the VobSub tracks can't be taken out", run.stdout + run.stderr, src)
     return out
 
 
@@ -3934,22 +4054,29 @@ def _extract_alone(src: Path, subs_dir: Path, c: _Sidecar, codec: str, timeout: 
                    origin: _Origin) -> bool:
     """Write one sidecar in a run of its own, as every one was once, on
     the package's `origin`. False, logged, when ffmpeg fails or takes
-    longer than `timeout` seconds (killed)."""
+    longer than `timeout` seconds (killed); a storage that fails it is
+    waited for (_blame)."""
     target = subs_dir / c.name
     try:
-        subprocess.run(
+        run_tool(
             ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "warning",
              *origin.input_args, "-i", str(src), "-map", f"0:s:{c.index}", *c.options,
              *origin.output_args, *_SUBTITLE_TIMES, str(target)],
-            check=True, stdin=subprocess.DEVNULL, timeout=timeout,
+            reads=(src,), check=True, stdin=subprocess.DEVNULL, timeout=timeout,
+            capture_output=True, text=True, errors="replace",
         )
     except subprocess.CalledProcessError as e:
-        log.warning("packager.subs.failed", idx=c.index, codec=codec, error=str(e))
+        said = (e.stderr or "").strip()
+        log.warning("packager.subs.failed", idx=c.index, codec=codec, error=str(e),
+                    stderr=said[-500:] or None)
+        target.unlink(missing_ok=True)
+        _blame("a subtitle track can't be extracted", said, src)
         return False
     except subprocess.TimeoutExpired:
         log.warning("packager.subs.failed", idx=c.index, codec=codec,
                     error=f"ran over {round(timeout)} s: killed")
         target.unlink(missing_ok=True)
+        _blame("a subtitle track can't be extracted", "", src)
         return False
     return True
 
@@ -3962,20 +4089,25 @@ def _extract_styled(src: Path, subs_dir: Path, c: _Sidecar, timeout: float,
     alone."""
     target = subs_dir / str(c.styled)
     try:
-        subprocess.run(
+        run_tool(
             ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "warning",
              *origin.input_args, "-i", str(src), "-map", f"0:s:{c.index}", *c.styled_options,
              *origin.output_args, *_SUBTITLE_TIMES, str(target)],
-            check=True, stdin=subprocess.DEVNULL, timeout=timeout,
+            reads=(src,), check=True, stdin=subprocess.DEVNULL, timeout=timeout,
+            capture_output=True, text=True, errors="replace",
         )
     except subprocess.CalledProcessError as e:
-        log.warning("packager.subs.styled_failed", idx=c.index, error=str(e))
+        said = (e.stderr or "").strip()
+        log.warning("packager.subs.styled_failed", idx=c.index, error=str(e),
+                    stderr=said[-500:] or None)
         target.unlink(missing_ok=True)
+        _blame("a subtitle script can't be copied", said, src)
         return False
     except subprocess.TimeoutExpired:
         log.warning("packager.subs.styled_failed", idx=c.index,
                     error=f"ran over {round(timeout)} s: killed")
         target.unlink(missing_ok=True)
+        _blame("a subtitle script can't be copied", "", src)
         return False
     return True
 
@@ -4340,6 +4472,7 @@ def _unreadable(f: _SubtitleFile, error: OSError) -> NotReady:
 
 def _subtitle_files(
     entries: list[Any] | None, source: Path, folders: tuple[Path, ...] = (),
+    outside: list[str] | None = None,
 ) -> list[_SubtitleFile]:
     """The item record's subtitleFiles the packager takes: an absolute
     `path` to a .srt, .vtt, .ass or .ssa file in the source's folder or
@@ -4347,7 +4480,8 @@ def _subtitle_files(
     record's, which keeps a copy of each file that came with the
     original); its `language` when that is a code (_language_code), else
     und; its `label`; `forced` only when true. Any other entry is
-    ignored, logged."""
+    ignored, logged; `outside` given gets the file name of each that names
+    a file: the package lacks it."""
     roots = [Path(os.path.normpath(f)) for f in (source.parent, *folders)]
     out: list[_SubtitleFile] = []
     for entry in entries or []:
@@ -4357,6 +4491,8 @@ def _subtitle_files(
                 or not any(path.is_relative_to(root) for root in roots)
                 or path.suffix.lower() not in _SUBTITLE_FILE_SUFFIXES):
             log.warning("packager.subtitle_file.ignored", entry=str(entry)[:300])
+            if outside is not None and path is not None:
+                outside.append(path.name)
             continue
         label = entry.get("label")
         asset_id = entry.get("id")
@@ -4376,6 +4512,7 @@ def _convert_subtitle_files(
     first: int,
     visible_indices: set[int] | None = None,
     shift: float = 0.0,
+    left_out: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Convert each subtitle file next to the source to WebVTT at
     subs_dir/N.vtt, N counting on from the source's own subtitle tracks
@@ -4385,8 +4522,10 @@ def _convert_subtitle_files(
     ones. A file that is an ASS or SSA script keeps it beside its WebVTT
     copy too, subs_dir/N.ass (_styled_file), and says so in `styled`, as
     a styled stream does. A file that is not there, or is no subtitle file
-    (_looked_at; one ffmpeg can't convert), is left out, logged; the package
-    goes on without it. What can't be written here fails the run. Its times
+    (_looked_at; one ffmpeg can't convert, tried twice), is left out, logged,
+    and `left_out` given gets the name of one that is there; the package
+    goes on without it. What can't be written here fails the run, and a
+    storage that fails a conversion is waited for (_blame). Its times
     move by `shift`
     seconds onto the package's origin (_file_shift), the WebVTT copy's and
     the script's alike, and an event then over at 0 or before is taken
@@ -4402,17 +4541,25 @@ def _convert_subtitle_files(
         f = _looked_at(f)
         if f.gone:
             continue
-        try:
-            raw = _convert_subtitle_file(f, target,
-                                         tmpdir / f"subtitle-file-{n}{f.path.suffix.lower()}",
-                                         shift)
-            if _moves(shift):
-                _clip_before_zero(target, "webvtt", n)
-            kept = _styled_file(raw, f.language, styled, shift)
-        except PackageError as e:
-            log.warning("packager.subs.file_failed", idx=n, path=str(f.path), error=str(e)[:300])
-            target.unlink(missing_ok=True)
-            styled.unlink(missing_ok=True)
+        for last in (False, True):
+            try:
+                raw = _convert_subtitle_file(f, target,
+                                             tmpdir / f"subtitle-file-{n}{f.path.suffix.lower()}",
+                                             shift)
+                if _moves(shift):
+                    _clip_before_zero(target, "webvtt", n)
+                kept = _styled_file(raw, f.language, styled, shift)
+                break
+            except PackageError as e:
+                target.unlink(missing_ok=True)
+                styled.unlink(missing_ok=True)
+                _blame("a subtitle file can't be converted", str(e), f.path)
+                if last:
+                    log.warning("packager.subs.file_failed", idx=n, path=str(f.path),
+                                error=str(e)[:300])
+        else:
+            if left_out is not None:
+                left_out.append(f.path.name)
             continue
         log.info("packager.subs.file", idx=n, path=str(f.path), language=f.language,
                  styled=kept or None)
@@ -4581,51 +4728,67 @@ def _subtitle_text(raw: bytes, language: str = "und", *, keep_line_ends: bool = 
 FONTS_DIR = "fonts"
 # How long the probe of the original's attachments and the run that takes
 # its fonts out may take, in seconds: each reads its header alone, which a
-# storage that stalls can hold up for good. One that runs over is killed,
-# and the package goes on without the fonts, logged: its record's essence
-# then says it lacks them (fonts), and the deletion gate names them.
+# storage that stalls can hold up for good. One that runs over is killed and
+# run once more; where that fails too and the original reads, the package
+# goes on without the fonts, and says so (LACKS): its record's essence says
+# it lacks them (fonts), and the deletion gate names them.
 _FONT_PROBE_TIMEOUT = 120.0
 _FONT_DUMP_TIMEOUT = 300.0
 
 
-def _font_attachments(original: Path) -> list[dict[str, Any]]:
+def _attachment_name(stream: dict[str, Any]) -> str:
+    """An attachment as a done step's details name it: its file name, else
+    its stream."""
+    name = str((stream.get("tags") or {}).get("filename") or "").strip()
+    return " ".join(name.split()) or f"stream{stream['index']}"
+
+
+def _font_attachments(original: Path,
+                      left_out: list[str] | None = None) -> list[dict[str, Any]]:
     """The font attachments of the original, as its source record reads
     them: each attachment stream the record logic calls a font
     (libv2_records.attachment_role: a MIME type in any of the words a
     font's carries, a font's file name, or, where neither says so and it
     is no picture, its first bytes, a font's signature, read as
     attachment_heads reads them for the record), in the order of its
-    streams. [] for an original that holds none, or that ffprobe can't
-    read, or that ffprobe or ffmpeg can't read in time
-    (_FONT_PROBE_TIMEOUT, libv2_records.HEAD_TIMEOUT), logged: the
-    package then carries none of its fonts, which its record's essence
-    says."""
-    try:
-        out = subprocess.run(
+    streams. A storage that fails a look is waited for; where a look fails
+    twice for the file's sake, in time or not (_FONT_PROBE_TIMEOUT,
+    libv2_records.HEAD_TIMEOUT), [] is returned and `left_out` given gets
+    "unread": the package then carries none of its fonts, which its
+    record's essence says. It gets the name of an attachment whose first
+    bytes it needs and can't have, too."""
+    left_out = [] if left_out is None else left_out
+
+    def probe() -> list[dict[str, Any]]:
+        out = run_tool(
             ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams",
              "-select_streams", "t", str(original)],
-            capture_output=True, check=True, text=True, encoding="utf-8", errors="replace",
-            stdin=subprocess.DEVNULL, timeout=_FONT_PROBE_TIMEOUT,
+            reads=(original,), capture_output=True, check=True, text=True, encoding="utf-8",
+            errors="replace", stdin=subprocess.DEVNULL, timeout=_FONT_PROBE_TIMEOUT,
         )
-        streams = json.loads(out.stdout).get("streams") or []
-    except subprocess.TimeoutExpired:
-        log.warning("packager.fonts.probe_failed", path=str(original),
-                    error=f"ffprobe ran over {round(_FONT_PROBE_TIMEOUT)} s: killed")
-        return []
-    except (OSError, ValueError, subprocess.CalledProcessError) as e:
-        log.warning("packager.fonts.probe_failed", path=str(original), error=str(e)[:200])
-        return []
-    attachments = [s for s in streams if s.get("codec_type") == "attachment"
-                   and isinstance(s.get("index"), int)]
+        return json.loads(out.stdout).get("streams") or []
+
+    what = "the original's attachments can't be read"
     try:
-        heads = rec.attachment_heads(str(original), {"streams": attachments}) if attachments else {}
-    except rec.AttachmentTimeout as e:
-        log.warning("packager.fonts.probe_failed", path=str(original), error=str(e))
+        attachments = [s for s in _by_tool(what, original, probe)
+                       if s.get("codec_type") == "attachment" and isinstance(s.get("index"), int)]
+        heads = _by_tool(what, original, lambda: rec.attachment_heads(
+            str(original), {"streams": attachments})) if attachments else {}
+    except _ToolFailed as e:
+        log.warning("packager.fonts.probe_failed", path=str(original), error=e.why)
+        left_out.append("unread")
         return []
+    for s in attachments:
+        tags = s.get("tags") or {}
+        if (s["index"] not in heads and s.get("extradata_size") != 0
+                and rec.attachment_role(tags.get("mimetype"), tags.get("filename")) == "other"):
+            _blame(what, "", original)
+            left_out.append(_attachment_name(s))
     return [s for s in attachments if rec.norm_stream(s, heads.get(s["index"]))["role"] == "font"]
 
 
-def _extract_fonts(original: Path, subs_dir: Path, tmpdir: Path) -> list[dict[str, Any]]:
+def _extract_fonts(original: Path, subs_dir: Path, tmpdir: Path,
+                   left_out: list[str] | None = None) -> list[dict[str, Any]]:
     """Take every font attachment of the original (_font_attachments) into
     the package, its bytes as they are: subs/fonts/<n>.<format>, n from 0
     in the order of the original's streams, format what the bytes are
@@ -4637,33 +4800,55 @@ def _extract_fonts(original: Path, subs_dir: Path, tmpdir: Path) -> list[dict[st
     A font told by its first bytes alone is taken as any other. One ffmpeg
     run takes them all (_dump_attachments). A font is taken only when
     ffmpeg wrote all of it — as many bytes as ffprobe says the attachment
-    holds — and an attachment of no bytes not at all; either is left out,
-    logged, and the package then lacks a font its original carried, which
-    its record's essence says (fonts) and the deletion gate names. The
-    original is read, never changed: the fonts a transcoder's encode of it
-    (v0) left out are its own."""
-    attachments = _font_attachments(original)
+    holds — and an attachment of no bytes not at all; one not written whole
+    is tried once more, and a storage that fails the run is waited for
+    (_blame). What is left out is logged, `left_out` given gets its name,
+    and the package then lacks a font its original carried, which its
+    record's essence says (fonts) and the deletion gate names. The original
+    is read, never changed: the fonts a transcoder's encode of it (v0) left
+    out are its own."""
+    left_out = [] if left_out is None else left_out
     want = []
-    for s in attachments:
+    for s in _font_attachments(original, left_out):
         if s.get("extradata_size") == 0:
             log.warning("packager.fonts.failed", index=s["index"],
                         error="the attachment holds no bytes")
+            left_out.append(_attachment_name(s))
         else:
             want.append(s)
     if not want:
         return []
     dumps = {s["index"]: tmpdir / f"font-{s['index']}" for s in want}
-    result = _dump_attachments(str(original), dumps)
-    if result.returncode != 0:
-        log.warning("packager.fonts.dump_failed", code=result.returncode,
-                    error=(result.stderr or "").strip()[-500:] or None)
+    code = 0
+
+    def got(s: dict[str, Any]) -> int:
+        path = dumps[s["index"]]
+        return path.stat().st_size if path.is_file() else 0
+
+    def whole(s: dict[str, Any]) -> bool:
+        size = s.get("extradata_size")
+        return got(s) > 0 and (got(s) == size if isinstance(size, int) else code == 0)
+
+    short = want
+    for last in (False, True):
+        for s in short:
+            dumps[s["index"]].unlink(missing_ok=True)
+        result = _dump_attachments(str(original), {s["index"]: dumps[s["index"]] for s in short})
+        code = result.returncode
+        if code != 0:
+            log.warning("packager.fonts.dump_failed" if last else "packager.fonts.dump_retry",
+                        code=code, error=(result.stderr or "").strip()[-500:] or None)
+        short = [s for s in short if not whole(s)]
+        if not short:
+            break
+        _blame("the original's fonts can't be taken out", result.stderr or "", original)
     out: list[dict[str, Any]] = []
     for s in want:
         path, size = dumps[s["index"]], s.get("extradata_size")
-        got = path.stat().st_size if path.is_file() else 0
-        if got == 0 or (got != size if isinstance(size, int) else result.returncode != 0):
+        if s in short:
             log.warning("packager.fonts.failed", index=s["index"],
-                        error=f"{got} bytes written of {size if isinstance(size, int) else '?'}")
+                        error=f"{got(s)} bytes written of {size if isinstance(size, int) else '?'}")
+            left_out.append(_attachment_name(s))
             continue
         data = path.read_bytes()
         fmt = font_format(data)
@@ -4695,14 +4880,12 @@ def _dump_attachments(source: str, dumps: dict[int, Path]) -> subprocess.Complet
     args += ["-i", source, "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-t", "0",
              "-f", "null", "-"]
     try:
-        return subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", stdin=subprocess.DEVNULL,
-                              timeout=_FONT_DUMP_TIMEOUT)
+        return run_tool(args, reads=(Path(source),), capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                        timeout=_FONT_DUMP_TIMEOUT)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(
             args, -1, "", f"ran over {round(_FONT_DUMP_TIMEOUT)} s: killed")
-    except OSError as e:
-        return subprocess.CompletedProcess(args, -1, "", str(e))
 
 
 def _generate_trickplay(src: Path, probe: _Probe, out_dir: Path) -> dict[str, Any] | None:
@@ -4759,9 +4942,11 @@ def _generate_trickplay(src: Path, probe: _Probe, out_dir: Path) -> dict[str, An
     ]
     t0 = time.monotonic()
     try:
-        subprocess.run(args, check=True)
+        run_tool(args, reads=(src,), check=True, stdin=subprocess.DEVNULL, capture_output=True,
+                 text=True, errors="replace")
     except subprocess.CalledProcessError as e:
-        log.warning("packager.trickplay.failed", error=str(e))
+        log.warning("packager.trickplay.failed", error=str(e),
+                    stderr=(e.stderr or "").strip()[-500:] or None)
         # Trickplay is a nice-to-have, not a blocker. Drop the section
         # and continue rather than failing the whole package.
         return None
@@ -4879,8 +5064,8 @@ def _shaka_command(
 def _run_shaka(cmd: list[str], cwd: Path, label: str) -> None:
     log.info("packager.shaka.start", label=label, cmd=cmd, cwd=str(cwd))
     t0 = time.monotonic()
-    result = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
-                            stdin=subprocess.DEVNULL)
+    result = run_tool(cmd, cwd=str(cwd), capture_output=True, text=True,
+                      stdin=subprocess.DEVNULL)
     if result.returncode != 0:
         raise PackageError(
             f"shaka-packager ({label}) exited {result.returncode}: "
@@ -4920,20 +5105,40 @@ def _hdr10_metadata(inputs: PackageInputs, probe: _Probe, original: Path,
     the original's (`original`, the item's source), from its stream side
     data, else its first frames', whatever a rung's own bitstream carries —
     an encoded rung's, a copy the transcoder remuxed. v0 that is the
-    original is read as probed; v0's own stands in only where the original
-    isn't there or can't be probed. None when no rung is HEVC in PQ, or the
-    original has none."""
+    original is read as probed. None when no rung is HEVC in PQ, or the
+    original has none.
+
+    A look that fails is not "none": a storage that fails it is waited for,
+    and a file that fails it twice fails the run (_by_tool). v0's own stands
+    in only where the original isn't there, or holds no video; where it then
+    lacks one of the two kinds, or both, what the original had of it isn't
+    known (partial, with nothing to write where it lacks both)."""
     if not any(_carries_hdr10(v.probe.video) for v in videos):
         return None
-    if original != inputs.primary.path and original.exists():
-        try:
-            source: _Probe | None = _ffprobe(original)
-        except (OSError, ValueError, subprocess.CalledProcessError) as e:
-            log.warning("packager.hdr10.original_probe_failed", error=str(e)[:200])
-            source = None
-        if source is not None and source.video:
-            return hdr10.of_original(original, source.video, source.video_index)
-    return hdr10.of_original(inputs.primary.path, probe.video, probe.video_index)
+    what = "the original's HDR10 metadata can't be read"
+    own = original == inputs.primary.path
+    if not own and _is_there(what, original):
+        source = _by_tool(what, original, lambda: _ffprobe(original))
+        if source.video:
+            return _by_tool(what, original, lambda: hdr10.of_original(
+                original, source.video, source.video_index))
+    path = inputs.primary.path
+    found = _by_tool(what, path, lambda: hdr10.of_original(path, probe.video, probe.video_index))
+    if not own and (found is None or found.mastering is None or found.light_level is None):
+        return replace(found or hdr10.StaticMetadata(found_in="frames"), partial=True)
+    return found
+
+
+def _is_there(what: str, path: Path) -> bool:
+    """Whether a file is there; a storage that can't say is waited for."""
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as e:
+        _blame(what, e.strerror or "", path)
+        raise
+    return True
 
 
 def _write_hdr10(videos: list[_StagedVideo], hls_dir: Path,
@@ -4943,7 +5148,7 @@ def _write_hdr10(videos: list[_StagedVideo], hls_dir: Path,
     nothing: a rung whose init segment can't take the boxes fails the run
     (PackageError), so that a package never says its rungs carry the
     metadata while one of them lacks it."""
-    if metadata is None:
+    if metadata is None or not metadata.boxes():
         return set()
     rungs = [v.rung.id for v in videos if _carries_hdr10(v.probe.video)]
     failed = [rid for rid in rungs if not hdr10.write_into(hls_dir / rid / "init.mp4", metadata)]
@@ -4953,7 +5158,8 @@ def _write_hdr10(videos: list[_StagedVideo], hls_dir: Path,
     if failed:
         raise PackageError(f"the init segment of {', '.join(failed)} can't take the original's "
                            "HDR10 static metadata (packager.hdr10.not_written)")
-    return set(rungs)
+    # Metadata that isn't known to be whole is never said to be carried.
+    return set() if metadata.partial else set(rungs)
 
 
 def _run_shaka_packager(
@@ -5246,9 +5452,6 @@ def _finish_subtitles(
             seen.add(key)
         out.append(hls.SubtitleRendition(**{**r.__dict__, "name": name, "autoselect": autoselect}))
     return _main_first(out, languages, [p == "dialogue" for p in purposes])
-
-
-T = TypeVar("T")
 
 
 def _main_first(items: list[T], languages: list[str], mains: list[bool]) -> list[T]:

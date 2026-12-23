@@ -349,16 +349,17 @@ def test_an_encode_takes_the_originals(monkeypatch: pytest.MonkeyPatch, tmp_path
         return _probe(_stream("smpte2084", side_data=FRAME_FORM))
 
     monkeypatch.setattr(pk, "_ffprobe", ffprobe)
-    monkeypatch.setattr(hdr10, "_probe", lambda args: {"frames": []})
+    monkeypatch.setattr(hdr10, "_probe", lambda args: {"frames": [{}]})
     encode = _stream("smpte2084")  # its own bitstream and container carry nothing
     inputs = PackageInputs(video=[VideoInput("v0", tmp_path / "prepared.mkv",
                                              encoder="hevc_nvenc")], kind="contract")
     got = pk._hdr10_metadata(inputs, _probe(encode), original, [_staged("v0", encode)])
     assert probed == [original]
     assert got is not None and got.boxes() == CLLI + MDCV
-    # Without the original there, the encode's own: none.
-    assert pk._hdr10_metadata(inputs, _probe(encode), tmp_path / "gone.mkv",
-                              [_staged("v0", encode)]) is None
+    # Without the original there, the encode's own: none, and not known to be all.
+    alone = pk._hdr10_metadata(inputs, _probe(encode), tmp_path / "gone.mkv",
+                               [_staged("v0", encode)])
+    assert alone is not None and alone.partial and not alone.boxes()
     # A rung in PQ is enough, v0 in SDR or not; none at all, nothing is read.
     sdr = _stream("bt709")
     assert pk._hdr10_metadata(inputs, _probe(sdr), original,
@@ -430,7 +431,7 @@ def test_what_the_container_leaves_out_comes_from_the_first_frames(
     assert got is not None and got.boxes() == CLLI + MDCV and got.found_in == "stream+frames"
     assert len(calls) == 1
     # What the frames don't have either stays out: the container's alone.
-    monkeypatch.setattr(hdr10, "_probe", lambda args: {"frames": []})
-    alone = hdr10.of_original(Path("/m/original.mkv"), _stream("smpte2084", side_data=container), 0)
+    monkeypatch.setattr(hdr10, "_probe", lambda args: {"frames": [{}]})
+    alone =hdr10.of_original(Path("/m/original.mkv"), _stream("smpte2084", side_data=container), 0)
     assert alone is not None and alone.found_in == "stream"
     assert alone.boxes() in (CLLI, MDCV)

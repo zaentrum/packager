@@ -163,7 +163,7 @@ def test_an_original_whose_attachments_cant_be_read_in_time_gets_no_record(
         raise rec.AttachmentTimeout(
             f"ffmpeg gave no first bytes of attachment 4 of {path} within 120 s")
 
-    monkeypatch.setattr(records.rec, "ffprobe", lambda _path: RAW)
+    monkeypatch.setattr(records, "_probe_verbatim", lambda _path: RAW)
     monkeypatch.setattr(records.rec, "attachment_heads", no_heads)
     with pytest.raises(pk.PackageError, match="gets no record this time: ffmpeg gave no first"):
         records.probe_original(tmp_path / "original.mkv")

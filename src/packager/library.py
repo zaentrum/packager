@@ -103,6 +103,7 @@ from .packager import (
     _SubtitleFile,
     _verify_staged,
     build_package,
+    lacking,
 )
 from .renditions import (
     CONTRACT_FILE,
@@ -198,23 +199,25 @@ def run_of(staging_dir: Path) -> dict[str, Any] | None:
 
 
 def note_missing(
-    staging_dir: Path, missing: tuple[str, ...] | None, not_found: tuple[str, ...] = (),
+    staging_dir: Path, missing: tuple[str, ...] | None,
+    lacks: dict[str, list[str]] | None = None,
 ) -> None:
     """Keep in the run's sentinel which listed renditions the package it
     built lacks (packager.Built.missing), for whoever deletes the handoff,
-    this run or a later one (missing_of), and the names of the subtitle
-    files it did not find (not_found_of), for whoever writes the step.
+    this run or a later one (missing_of), and what else it lacks that the
+    title has (packager.Built.lacks; lacks_of), for whoever writes the step.
     None: nothing says, for a package in place that this run did not build.
     Before the package goes into the record; in one rename, so a run that
     dies leaves a sentinel that says the old thing or the new."""
     sentinel = staging_dir / SENTINEL
     doc = json.loads(sentinel.read_bytes())
     doc.pop("missing", None)
-    doc.pop("subsMissing", None)
+    doc.pop("lacks", None)
+    doc.pop("subsMissing", None)          # where an earlier packager kept those names
     if missing is not None:
         doc["missing"] = list(missing)
-    if not_found:
-        doc["subsMissing"] = list(not_found)
+    if lacks:
+        doc["lacks"] = lacks
     draft = staging_dir / f"{SENTINEL}.tmp"
     draft.write_bytes(rec.json_bytes(doc))
     os.replace(draft, sentinel)
@@ -230,15 +233,20 @@ def missing_of(staging_dir: Path) -> list[str] | None:
     return missing
 
 
-def not_found_of(staging_dir: Path) -> list[str]:
-    """The names of the subtitle files the run of this staging folder did
-    not find; none where its sentinel names none, is gone or can't be
-    read."""
+def lacks_of(staging_dir: Path) -> dict[str, list[str]]:
+    """What the package built in this staging folder lacks that the title
+    has, by the step details' names; nothing where its sentinel names
+    nothing, is gone or can't be read. A sentinel an earlier packager wrote
+    names only the subtitle files it did not find (`subsMissing`)."""
     try:
-        names = json.loads((staging_dir / SENTINEL).read_bytes()).get("subsMissing")
+        doc = json.loads((staging_dir / SENTINEL).read_bytes())
+        lacks = doc.get("lacks") or {"subs_missing": doc.get("subsMissing")}
     except (OSError, ValueError, AttributeError):
-        return []
-    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+        return {}
+    if not isinstance(lacks, dict):
+        return {}
+    return lacking({name: [n for n in names if isinstance(n, str)]
+                    for name, names in lacks.items() if isinstance(names, list)})
 
 
 def recorded_run(lib: ItemLibrary, handoff: str | None) -> Path | None:
@@ -599,15 +607,16 @@ def package_version(
     staging = Path(lib.build.staging_dir)
     if not restore_original(staging):
         raise PackageError(kept(staging))
+    outside: list[str] = []
 
     def look() -> list[_SubtitleFile]:
-        return [_looked_at(f) for f in _subtitles_of(item, lib)]
+        return [_looked_at(f) for f in _subtitles_of(item, lib, outside)]
 
     if lib.build.mode == ADD:
         return _add_package(item, lib, inputs, look, options=options,
                             language_whitelist=language_whitelist,
                             keep_original_if_single=keep_original_if_single, handoff=handoff,
-                            gone=gone)
+                            gone=gone, outside=outside)
     if os.path.lexists(vdir):
         return _version_there(item, _for_a_finished_version(item, lib))
     files = look()
@@ -622,7 +631,8 @@ def package_version(
     try:
         return _stage_version(item, lib, inputs, files, staging, fixity, options=options,
                               language_whitelist=language_whitelist,
-                              keep_original_if_single=keep_original_if_single, gone=gone)
+                              keep_original_if_single=keep_original_if_single, gone=gone,
+                              outside=outside)
     except Exception:
         remove_staging(staging)
         raise
@@ -697,7 +707,7 @@ def _stage_version(
     item: ClaimedItem, lib: ItemLibrary, inputs: PackageInputs, files: list[_SubtitleFile],
     staging: Path, fixity: str, *,
     options: PackageOptions, language_whitelist: list[str] | None,
-    keep_original_if_single: bool, gone: Callable[[], bool],
+    keep_original_if_single: bool, gone: Callable[[], bool], outside: list[str],
 ) -> Placed:
     sid, vid = lib.source.source_id, lib.build.version_id
     vstage = staging / "version"
@@ -708,7 +718,7 @@ def _stage_version(
         title=item.title, year=item.year, series_title=item.series_title,
         season_number=item.season_number, episode_number=item.episode_number,
         tmdb_id=item.tmdb_id, track_languages=item.track_languages,
-        subtitle_files=files, codecs=HEVC_ONLY,
+        subtitle_files=files, codecs=HEVC_ONLY, outside=outside,
     )
     probe = records.probe_original(Path(item.path))
     now = utc_now()
@@ -736,7 +746,7 @@ def _stage_version(
         if problem is not None:
             raise PackageError(f"the staged version is not whole: {problem}")
 
-        note_missing(staging, built.missing, _not_found(files))
+        note_missing(staging, built.missing, built.lacks)
         if not _into_the_record(item, lib, staging, of, gone):
             note_missing(staging, None)           # another run's version
             return _version_there(item, files)
@@ -749,10 +759,6 @@ def _stage_version(
                       stereo=built.stereo)
 
     return _again_while_moved(item, staging, record)
-
-
-def _not_found(files: list[_SubtitleFile]) -> tuple[str, ...]:
-    return tuple(f.path.name for f in files if f.gone)
 
 
 @dataclass(frozen=True)
@@ -927,7 +933,7 @@ def _add_package(
     item: ClaimedItem, lib: ItemLibrary, inputs: PackageInputs,
     look: Callable[[], list[_SubtitleFile]], *,
     options: PackageOptions, language_whitelist: list[str] | None, keep_original_if_single: bool,
-    handoff: str | None, gone: Callable[[], bool],
+    handoff: str | None, gone: Callable[[], bool], outside: list[str],
 ) -> Placed:
     """Add a package to a version folder that holds only its original
     (build mode add), its version.json as it is, never written again:
@@ -979,7 +985,7 @@ def _add_package(
             title=item.title, year=item.year, series_title=item.series_title,
             season_number=item.season_number, episode_number=item.episode_number,
             tmdb_id=item.tmdb_id, track_languages=item.track_languages,
-            subtitle_files=files, codecs=HEVC_ONLY,
+            subtitle_files=files, codecs=HEVC_ONLY, outside=outside,
         )
         probe = records.probe_original(original)
         now = utc_now()
@@ -999,7 +1005,7 @@ def _add_package(
             raise PackageError(f"the staged package is not whole: {problem}")
         if gone():
             raise TitleGone(item.id)
-        note_missing(staging, built.missing, _not_found(files))
+        note_missing(staging, built.missing, built.lacks)
         _add_into(vstage, vdir, version, _package_parts(vstage))
     except Exception:
         try:
@@ -1372,12 +1378,14 @@ def _copies_of(files: dict[str, Any], copies: list[SidecarCopy]) -> dict[str, Si
     return out
 
 
-def _subtitles_of(item: ClaimedItem, lib: ItemLibrary) -> list[_SubtitleFile]:
+def _subtitles_of(item: ClaimedItem, lib: ItemLibrary,
+                  outside: list[str] | None = None) -> list[_SubtitleFile]:
     """The subtitle files of the item's record a run takes: beside the
     original, or in its source record's folder, which keeps a copy of each
     that came with it — where they are once the original is in a version
-    folder."""
-    return _subtitle_files(item.subtitle_files, Path(item.path), (Path(lib.source.record_dir),))
+    folder. `outside` given gets the names of those it does not take."""
+    return _subtitle_files(item.subtitle_files, Path(item.path), (Path(lib.source.record_dir),),
+                           outside)
 
 
 def _for_a_finished_version(item: ClaimedItem, lib: ItemLibrary) -> list[_SubtitleFile]:
@@ -1546,7 +1554,8 @@ def take_in(item: ClaimedItem, *, gone: Callable[[], bool] = lambda: False) -> P
         raise PackageError(kept(staging))
     if os.path.lexists(vdir):
         return _taken_in_there(item)
-    files = [_looked_at(f) for f in _subtitles_of(item, lib)]
+    outside: list[str] = []
+    files = [_looked_at(f) for f in _subtitles_of(item, lib, outside)]
     if os.path.lexists(sdir) and not (sdir / SUMS).is_file():
         raise PackageError(_unfinished(lib))
     original = Path(item.path)
@@ -1563,7 +1572,9 @@ def take_in(item: ClaimedItem, *, gone: Callable[[], bool] = lambda: False) -> P
             of = _source_of(item, lib, files, staging, probe, fixity, now)
             (staging / "version" / VERSION_RECORD).write_bytes(
                 rec.json_bytes(records.version_record(lib, of.record, probe, now)))
-            note_missing(staging, None, _not_found(files))
+            note_missing(staging, None, lacking({
+                "subs_left_out": outside,
+                "subs_missing": [f.path.name for f in files if f.gone]}))
             if not _into_the_record(item, lib, staging, of, gone):
                 note_missing(staging, None)       # another run's version
                 return _taken_in_there(item)
@@ -1657,7 +1668,7 @@ def package_extra(
         problem = verify_chain(xstage, EXTRA_RECORD, rec.EXTRA_DIRS)
         if problem is not None:
             raise PackageError(f"the staged extra is not whole: {problem}")
-        note_missing(staging, built.missing)
+        note_missing(staging, built.missing, built.lacks)
         if not place(xstage, xdir):
             note_missing(staging, None)       # another run's extra
             return _extra_there(extra)

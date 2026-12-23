@@ -39,7 +39,9 @@ from typing import Any
 
 import structlog
 
-log = structlog.get_logger(__name__)
+from .machine import run_tool
+
+log =structlog.get_logger(__name__)
 
 # ffprobe's names of the two side data types.
 MASTERING = "Mastering display metadata"
@@ -66,6 +68,7 @@ _STSD_FIELDS = 8
 # first access unit carries the SEI, a few more cover a stream that starts
 # on another one.
 _FIRST_FRAMES = 10
+_FURTHER_FRAMES = 500           # more packets than a group of pictures has
 _PROBE_TIMEOUT = 120
 
 
@@ -81,6 +84,9 @@ class StaticMetadata:
     # Where the values were read: "stream" (the container's), "frames" (the
     # first frames' SEI) or "stream+frames" (each kind from where it was).
     found_in: str = "stream"
+    # Not known to be all the original has: written where it can be, and no
+    # package says that it carries the original's.
+    partial: bool = False
 
     def boxes(self) -> bytes:
         """The clli and mdcv boxes, in FFmpeg's order: those it has."""
@@ -159,16 +165,18 @@ def from_side_data(entries: list[dict[str, Any]] | None, found_in: str = "stream
     return StaticMetadata(mastering, light, found_in)
 
 
-def _probe(args: list[str]) -> dict[str, Any] | None:
-    try:
-        out = subprocess.run(["ffprobe", "-v", "error", "-of", "json", *args],
-                             capture_output=True, text=True, check=True,
-                             stdin=subprocess.DEVNULL, timeout=_PROBE_TIMEOUT)
-        data = json.loads(out.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError) as e:
-        log.warning("packager.hdr10.probe_failed", error=str(e)[:200])
-        return None
-    return data if isinstance(data, dict) else None
+def _probe(args: list[str]) -> dict[str, Any]:
+    """What ffprobe says to `args`, the file the last of them. Raises where it
+    fails (OSError, ValueError, SubprocessError), and NotReady where it says
+    that a read failed (run_tool): what it did not read is not "there is
+    none"."""
+    out = run_tool(["ffprobe", "-v", "error", "-of", "json", *args], reads=(Path(args[-1]),),
+                   capture_output=True, text=True, errors="replace", check=True,
+                   stdin=subprocess.DEVNULL, timeout=_PROBE_TIMEOUT)
+    data = json.loads(out.stdout)
+    if not isinstance(data, dict):
+        raise ValueError("ffprobe answered no object")
+    return data
 
 
 def of_original(path: Path, stream: dict[str, Any] | None = None,
@@ -177,11 +185,12 @@ def of_original(path: Path, stream: dict[str, Any] | None = None,
     data (`stream`, its ffprobe entry, when the caller has one), and of the
     two kinds what that leaves out — a container can say the mastering
     display and leave the content light level to the SEI — from its first
-    frames (_first_frames). None when it has neither."""
+    frames (_first_frames). None when it has neither. Raises where a look
+    fails (_probe)."""
     select = str(stream_index) if stream_index is not None else "v:0"
     if stream is None:
         data = _probe(["-select_streams", select, "-show_streams", str(path)])
-        streams = (data or {}).get("streams") or []
+        streams = data.get("streams") or []
         stream = streams[0] if streams and isinstance(streams[0], dict) else {}
     found = from_side_data(stream.get("side_data_list"))
     mastering = found.mastering if found is not None else None
@@ -205,11 +214,22 @@ def _first_frames(path: Path, select: str) -> StaticMetadata | None:
     """The static metadata of a stream's first frames (_FIRST_FRAMES), as
     its decoder reads their SEI: the first mastering display and the first
     content light level among them, each from whichever frame has it. None
-    when they hold neither."""
-    data = _probe(["-select_streams", select, "-read_intervals", f"%+#{_FIRST_FRAMES}",
-                   "-show_frames", "-show_entries", "frame=side_data_list", str(path)])
+    when they hold neither.
+
+    A stream cut in the middle of a group of pictures gives no frame of its
+    first packets; it is then read further (_FURTHER_FRAMES). Raises
+    ValueError where that gives no frame either: nothing was looked at, which
+    is not "there is none"."""
+    for window in (_FIRST_FRAMES, _FURTHER_FRAMES):
+        frames = _probe(["-select_streams", select, "-read_intervals", f"%+#{window}",
+                         "-show_frames", "-show_entries", "frame=side_data_list",
+                         str(path)]).get("frames")
+        if frames:
+            break
+    else:
+        raise ValueError(f"ffprobe gave no frame of the first {_FURTHER_FRAMES} packets")
     mastering = light = None
-    for frame in (data or {}).get("frames") or []:
+    for frame in frames:
         if not isinstance(frame, dict):
             continue
         got = from_side_data(frame.get("side_data_list"), "frames")

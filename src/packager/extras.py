@@ -71,7 +71,7 @@ import structlog
 from . import library
 from .events import build_consumer, is_retry, parse_envelope, parse_extra_id
 from .katalog import ClaimedExtra, Handover, KatalogClient, Refused, Unavailable
-from .machine import check, checked
+from .machine import NotReady, check, checked
 from .packager import (
     PACKAGES_ROOT,
     PackageOptions,
@@ -265,6 +265,7 @@ def _package_one_extra(
     t0 = time.monotonic()
     stereo = StereoLoudness()
     missing: list[str] = []
+    lacks: dict[str, list[str]] = {}
     try:
         manifest = package_item(
             extra.id, extra.path, item_type=EXTRA_TYPE,
@@ -278,7 +279,10 @@ def _package_one_extra(
             manifest_extra={"parentId": parent_id, "extraKind": kind},
             stereo=stereo,
             missing=missing,
+            lacks=lacks,
         )
+    except NotReady:            # a file that can't be read (yet)
+        raise
     except Exception as e:
         # package_item wrote `.failed` into the extra's folder and logged
         # the trace; the live package, if any, is as it was.
@@ -290,7 +294,7 @@ def _package_one_extra(
 
     source = _source_block(inputs, extra.path)
     payload = {**manifest, "source": source} if source else manifest
-    details = _details(manifest, seconds, stereo, missing)
+    details = _details(manifest, seconds, stereo, missing, lacks)
 
     def finish(handed: Handover) -> None:
         library.drop_handoff(inbox, handoff, missing)
@@ -372,6 +376,8 @@ def _process_extra_library(
             extra, inputs, options=_with_settings(options, settings),
             language_whitelist=language_whitelist, keep_original_if_single=keep_original,
             track_languages=_track_languages(extra), handoff=handoff)
+    except NotReady:
+        raise
     except Exception as e:
         check(e, _built_in(extra))
         log.exception("packager.extra.failed", extra_id=extra.id, error=str(e)[:300])
@@ -381,7 +387,8 @@ def _process_extra_library(
 
     payload = library.extra_payload(extra.id, lib, placed, _source_block(inputs, extra.path))
     details = _details(placed.package, seconds, placed.stereo,
-                       library.missing_of(Path(lib.staging_dir)))
+                       library.missing_of(Path(lib.staging_dir)),
+                       library.lacks_of(Path(lib.staging_dir)))
     # An extra in place already may be of an earlier encode: the handoff goes
     # only where the run that built it says it was made from this one.
     packaged = library.packaged_handoff(lib.staging_dir, handoff)

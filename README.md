@@ -351,8 +351,45 @@ bytes it read then. No package is made without a file unsaid:
 - **It is not there:** it is looked for a second time, then the title is
   packaged without it, and the `done` step's details end with
   `subs_missing=<name>,<name>`.
-- **It is there and is no subtitle** (ffmpeg can't read it, or it is too
-  large to be one): it is left out, logged.
+- **It is there and is no subtitle** (ffmpeg can't convert it, tried twice,
+  or it is too large to be one): it is left out, logged, and the `done`
+  step's details name it (`subs_left_out=`). So is a file the record names
+  outside those folders.
+
+**What a package lacks of its original** is never left unsaid. A tool that
+fails is not "there is none":
+
+- A storage that fails it — the tool's words say so, or the packager's own
+  look at the file does — is waited for, as for a subtitle file above, and so
+  is no memory. No room to write, or no right to, fails the step.
+- A tool may end with exit 0 and say on stderr that a read of its own failed
+  (`Read error`, `Input/output error`, `incomplete attachment`, …). So every
+  run of a tool that reads a media file is judged by the whole of what it
+  says, however it ends, and nothing of such a run is kept: the event waits.
+  One that reads in the wait and says the same in the run fails the step the
+  fourth time. Two looks are not judged: at the first bytes of the
+  attachments, for the source record, and the probes of the tools' versions.
+  The `done` message's `source` block leaves out what such a probe can't
+  give, rather than wait.
+- A tool that fails for the file's sake is run a second time — VobSub tracks
+  (mkvextract's, all in one run) and DVB tracks (which ffmpeg can't write)
+  are tried once. Where it fails again, HDR10 data fails the step (`the
+  original's HDR10 metadata can't be read: …`), and so does a probe of the
+  original for its tracks' languages (`the original's tracks can't be
+  read: …`); fonts and subtitles are left out and named.
+- A look at the first frames that gets none (a stream cut in the middle of a
+  group of pictures) reads further into the file; one that gets none there
+  either has failed, and is never taken for "there is no HDR10 data".
+
+The `done` step's details end with what is lacking, each only where there is
+something:
+
+| Field | Value |
+|---|---|
+| `hdr10=` | `partial`: the original wasn't there, and v0 doesn't have both kinds |
+| `fonts_left_out=` | the attachments' file names (`streamN` without one), or `unread`: they couldn't be listed |
+| `subs_left_out=` | subtitle file names, and embedded tracks by their ids (`sub2`; `sub2.ass`: the styled original alone) |
+| `subs_missing=` | names of subtitle files that are not there |
 
 ## Output
 
@@ -590,14 +627,15 @@ DVB stay sidecar-only because HLS can't carry them. The source's PGS and
 text tracks are written in one ffmpeg run over it, an output per track,
 so the file is read once however many tracks it has; when that run
 fails, each track is extracted in a run of its own, as before, and a
-track ffmpeg can't extract costs that track only. VobSub tracks are
+track ffmpeg can't extract costs that track only: it is tried twice, then
+left out and named ("What a package lacks"). VobSub tracks are
 written by mkvextract as `subs/N.idx` + `subs/N.sub` (FFmpeg has no
 muxer for the pair), all of a title's in one more read of the source, a
 Matroska one only; a track mkvmerge can't match to the probe's stream
 (by its id, codec and language) is not extracted, logged. DVB tracks
 keep their own attempt, which fails as ffmpeg sets it up (it has no
 format for a `.dvb` file): such tracks are not in the package today,
-and the failure is logged. The subtitle files
+and the failure is logged and named. The subtitle files
 next to the source (`subtitleFiles`) follow the source's own tracks:
 each is decoded (by its byte order mark, else as UTF-8, else in the
 legacy code page of its language, e.g. Windows-1251 for Russian, else
@@ -605,7 +643,7 @@ Windows-1252), converted to WebVTT by ffmpeg as the source's text
 tracks are, and written as `subs/N.vtt`, N counting on from the
 source's tracks, with the catalog's label as its `title` and
 `external: true`; from there on it is a subtitle track like the
-others. A file ffmpeg can't read is left out, logged. Every visible WebVTT
+others. A file ffmpeg can't convert is left out, logged and named. Every visible WebVTT
 track is also segmented into an HLS rendition `hls/sN/` (N = the sidecar
 index; `subtitles[].hls` in the manifest). Their segments carry no
 `X-TIMESTAMP-MAP`, which HLS reads as cue time = media time: shaka's
@@ -653,7 +691,8 @@ begins with `[Script Info]`, as ffmpeg tells one) keeps it too, as
 `subs/N.ass`: byte for byte when it is UTF-8, its byte order mark and line
 ends included, else its text in UTF-8, the same characters. A script
 ffmpeg can't copy costs that script only: its track keeps the WebVTT copy,
-and says nothing of a styled original. The fonts the original carries as
+says nothing of a styled original, and the step's details name it
+(`sub2.ass`). The fonts the original carries as
 attachments — every attachment the source record calls a font: a MIME type
 in any of the words a font's carries (`font`, `opentype`, `truetype`,
 `sfnt`: `font/ttf`, `application/x-truetype-font`,
@@ -671,14 +710,15 @@ time, ends at that stream's first packet — each as its bytes are, into
 original's stream order, the format what the bytes are (`ttf`, `otf`,
 `ttc`, `woff`, `woff2`, else `bin`), never the name it was attached under.
 A font whose bytes ffmpeg didn't write whole (fewer than ffprobe says the
-attachment holds) is left out, logged. The probe of the attachments and
-the run that takes the fonts out have their time (120 s, 300 s), and so
-has the record logic's read of an attachment's first bytes
-(`HEAD_TIMEOUT`, 120 s): a font probe or run that runs over leaves the
-package without the fonts, a read that runs over gives the original no
-record that time (the title fails, logged), as what the attachment is
-can't be told. No other attachment is taken: a cover is a picture, an NFO
-is text.
+attachment holds) is tried once more, then left out, logged and named. The
+probe of the attachments and the run that takes the fonts out have their
+time (120 s, 300 s), and so has the record logic's read of an attachment's
+first bytes (`HEAD_TIMEOUT`, 120 s): a font probe, read or run that fails
+twice or runs over twice leaves the package without the fonts, named; a
+read that runs over while the source record is made gives the original no
+record that time (the title fails, logged), as what the attachment is can't
+be told. No other attachment is taken: a cover is a picture, an NFO is
+text.
 
 What a client sees is what it saw: the subtitle entry stays the WebVTT
 one, and the script and the fonts are references beside it a client opts
@@ -753,7 +793,10 @@ Every box around them grows by their size and nothing else moves (an init
 segment holds no media data and no offsets). Such a rung is
 `hdr10Metadata: true` in the manifest and in a v2 record's `package.json`
 (record logic 8), whose essence then has the HDR10 metadata its source's
-has, the rung a copy or an encode. Every HEVC rung in PQ gets the boxes,
+has, the rung a copy or an encode. Where the original isn't there, v0's
+own data stand in; with one kind of the two, the boxes are written and no
+rung says `hdr10Metadata`, as what the original had of the other isn't
+known (`hdr10=partial`). Every HEVC rung in PQ gets the boxes,
 or the run fails: an init segment the packager can't read fails it
 (`packager.hdr10.not_written`), so a package never says its rungs carry
 the metadata while one of them lacks it. The init segment of an SDR rung,
