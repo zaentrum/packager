@@ -6,7 +6,9 @@ On the rig of test_catalog_away.py."""
 
 from __future__ import annotations
 
+import builtins
 import errno
+import io
 import json
 import os
 from pathlib import Path
@@ -148,7 +150,7 @@ def test_a_look_that_is_denied_is_no_free_name(
 ) -> None:
     path = tmp_path / "subtitle-1.en.srt"
     assert library._digest_at(path) is None
-    _lstat_fails(monkeypatch, path, errno.EACCES, 1)
+    _lstat_fails(monkeypatch, path, errno.EACCES, 2)        # and at the second look
     with pytest.raises((OSError, pk.PackageError)):
         library._digest_at(path)
 
@@ -544,3 +546,135 @@ def test_what_no_wait_mends_is_looked_at_again_after_a_while(
         with pytest.raises(pk.PackageError):
             pk._looked_at(look)
     assert slept == pauses
+
+
+def _noted_pauses(mp: pytest.MonkeyPatch) -> list[float]:
+    """The 30 s before a second look are noted, not sat through."""
+    slept: list[float] = []
+    mp.setattr(pk, "_SECOND_LOOK_SECONDS", 30.0)
+    mp.setattr(pk, "_pause", slept.append)
+    return slept
+
+
+def _refused_at(mp: pytest.MonkeyPatch, path: Path, k: int | None, number: int) -> list[int]:
+    """The k-th look at `path` — a stat, an lstat or an open for reading — fails,
+    every look where k is None; returns the looks there were."""
+    looks = [0]
+
+    def look(seen: object) -> None:
+        if isinstance(seen, str | os.PathLike) and Path(seen) == path:
+            looks[0] += 1
+            if k is None or looks[0] == k:
+                raise OSError(number, os.strerror(number), str(seen))
+
+    def stat_of(real):
+        def looked(seen=".", *args, **kwargs):
+            look(seen)
+            return real(seen, *args, **kwargs)
+        return looked
+
+    opened = io.open
+
+    def read(seen, mode="r", *args, **kwargs):
+        if "r" in mode:
+            look(seen)
+        return opened(seen, mode, *args, **kwargs)
+
+    mp.setattr(os, "stat", stat_of(os.stat))
+    mp.setattr(os, "lstat", stat_of(os.lstat))
+    mp.setattr(io, "open", read)
+    mp.setattr(builtins, "open", read)
+    return looks
+
+
+RECORD_FILES = [records.PROBE_FILE, records.SOURCE_RECORD, library.SUMS]
+
+
+@pytest.mark.parametrize("number", [errno.EACCES, errno.EINVAL], ids=lambda n: errno.errorcode[n])
+@pytest.mark.parametrize("name", RECORD_FILES)
+@pytest.mark.parametrize("job", REUSING)
+def test_a_record_file_refused_once_is_looked_at_again(
+    job: str, name: str, number: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whichever of the run's looks at it is the one refused."""
+    slept = _noted_pauses(monkeypatch)
+    for k in range(1, 100):
+        slept.clear()
+        with monkeypatch.context() as mp:
+            rig = _short(job, tmp_path / str(k), mp, keeps=1)
+            with mp.context() as hooks:
+                looks = _refused_at(hooks, rig.share.source_dir / name, k, number)
+                rig.run()
+            if looks[0] < k:
+                break
+            assert (rig.catalog.errors, slept) == ([], [30.0]), f"look {k}"
+            _went_well(rig)
+    assert k > 1, "the run never looks at it"
+
+
+@pytest.mark.parametrize("name", RECORD_FILES)
+@pytest.mark.parametrize("job", REUSING)
+def test_a_record_file_that_stays_denied_fails_the_step_after_one_more_look(
+    job: str, name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slept = _noted_pauses(monkeypatch)
+    rig = _short(job, tmp_path, monkeypatch, keeps=1)
+    with monkeypatch.context() as hooks:
+        _refused_at(hooks, rig.share.source_dir / name, None, errno.EACCES)
+        rig.run()
+    [error] = rig.catalog.errors
+    assert "Permission denied" in error and slept == [30.0], error
+    assert rig.catalog.steps[rig.step] == "failed" and rig.broker.stop.waited == []
+
+
+def _mixed_record(sdir: Path) -> tuple[Path, tuple[bytes, bytes]]:
+    """A record with one copy whose checksums are over another source.json than
+    the one in place, and what a run that wrote that source.json holds of it."""
+    sdir.mkdir()
+    probe, text = b"{}\n", b"a subtitle file\n"
+    entry = {"kind": "subtitle", "file": f"sources/{sdir.name}/{COPY}",
+             "sha256": rec.sha_bytes(text)}
+    body = rec.json_bytes({"sidecars": [entry]})
+    sums, _ = rec.checksums([rec.record_entry(records.SOURCE_RECORD, b"another's\n"),
+                             rec.record_entry(records.PROBE_FILE, probe),
+                             rec.record_entry(COPY, text)])
+    for name, data in ((records.PROBE_FILE, probe), (COPY, text),
+                       (records.SOURCE_RECORD, body), (library.SUMS, sums)):
+        (sdir / name).write_bytes(data)
+    staged = sdir.parent / "staged"
+    staged.mkdir()
+    return staged, (body, b"ours\n")
+
+
+@pytest.mark.parametrize("name", RECORD_FILES)
+def test_a_record_is_mended_over_a_file_refused_once(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slept = _noted_pauses(monkeypatch)
+    for k in range(1, 100):
+        slept.clear()
+        sdir = tmp_path / str(k) / "s"
+        sdir.parent.mkdir()
+        staged, mine = _mixed_record(sdir)
+        with monkeypatch.context() as hooks:
+            looks = _refused_at(hooks, sdir / name, k, errno.EACCES)
+            library._mend(sdir, staged, mine)
+        if looks[0] < k:
+            break
+        assert library._source_fault(sdir) is None and slept == [30.0], f"look {k}"
+    assert k > 1, "it is never looked at"
+
+
+def test_a_copy_is_taken_out_where_the_list_is_refused_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slept = _noted_pauses(monkeypatch)
+    sdir = tmp_path / "s"
+    sdir.mkdir()
+    (sdir / COPY).write_bytes(b"mine\n")
+    (sdir / records.SOURCE_RECORD).write_text(json.dumps({"sidecars": []}))
+    with monkeypatch.context() as hooks:
+        _refused_at(hooks, sdir / records.SOURCE_RECORD, 1, errno.EACCES)
+        library._take_out(sdir, {COPY: rec.sha_bytes(b"mine\n")})
+    assert not (sdir / COPY).exists() and slept == [30.0]
+

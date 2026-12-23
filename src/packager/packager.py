@@ -4443,6 +4443,19 @@ def _read_subtitle(f: _SubtitleFile) -> _SubtitleFile:
     return replace(f, data=f.path.read_bytes())
 
 
+def _looked_twice(look: Callable[[], T]) -> T:
+    """What `look` gives. One the packager may not read, or that fails for a
+    reason no wait mends, is looked at the second time _SECOND_LOOK_SECONDS
+    later: what refuses may be changing. What fails then fails."""
+    try:
+        return look()
+    except OSError as e:
+        if e.errno not in _DENIED | _NO_WAIT_MENDS:
+            raise
+    _pause(_SECOND_LOOK_SECONDS)
+    return look()
+
+
 def _looked_at(f: _SubtitleFile, *, again: bool = False) -> _SubtitleFile:
     """A subtitle file with its bytes: a run looks once, and the package and
     the source record are made of what that look read. One that is no file to

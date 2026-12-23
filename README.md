@@ -1096,7 +1096,9 @@ in it too, which are an add's subtitle files.
   as this run read it, is read again with steps 3 to 5 after it, and after
   four tries the step fails and names the file. It is never `done` over such
   a record. One file of it that can't be read while its `source.json` can is
-  waited for 10 minutes; then the step fails and names it.
+  waited for 10 minutes; then the step fails and names it. One the packager
+  may not read, or that fails for an error no wait mends, is looked at a
+  second time, 30 s later, as a subtitle file is.
 - **A copy no list names** that this run put there is taken out again,
   whatever error ended the run, `source.json` read again right before. One that
   can't be told to be this run's stays (`packager.library.copy_left`).

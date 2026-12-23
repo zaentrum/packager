@@ -100,6 +100,7 @@ from .packager import (
     StereoLoudness,
     _blame,
     _looked_at,
+    _looked_twice,
     _one_file,
     _read_subtitle,
     _remove,
@@ -627,7 +628,7 @@ def package_version(
     if os.path.lexists(vdir):
         return _version_there(item, _for_a_finished_version(item, lib))
     files = look()
-    if os.path.lexists(sdir) and not (sdir / SUMS).is_file():
+    if os.path.lexists(sdir) and not _summed(sdir):
         raise PackageError(_unfinished(lib))
     original = Path(item.path)
     if lib.build.mode == ESTABLISH:
@@ -685,7 +686,7 @@ def _named_as_its_source_names_it(item: ClaimedItem, lib: ItemLibrary) -> None:
     names a source's file from the name it arrived under
     (library_original_name) — checked before anything is built."""
     sdir = Path(lib.source.record_dir)
-    if (sdir / SUMS).is_file():
+    if _summed(sdir):
         _names_its_original(_recorded_source(sdir, lib.source.source_id)[0], lib)
     elif rec.library_original_name(Path(item.path).name) != lib.build.original_name:
         raise PackageError(
@@ -803,7 +804,7 @@ def _source_of(
     renames the original into the version folder, one that names its
     original as the version keeps it, whichever it is."""
     sdir = Path(lib.source.record_dir)
-    if not (sdir / SUMS).is_file():
+    if not _summed(sdir):
         source = _Source(*_stage_source(staging / "source", item, lib, probe, fixity, now,
                                         files=files), new=True)
     else:
@@ -889,7 +890,7 @@ def _write_the_source(
     sid = lib.source.source_id
     if source.new:
         if not place(staged, sdir):
-            if not (sdir / SUMS).is_file():
+            if not _summed(sdir):
                 raise PackageError(_unfinished(lib))
             log.info("packager.library.source_there", item_id=item.id, source_id=sid)
             raise _Moved(f"sources/{sid} was recorded by another run")
@@ -975,7 +976,7 @@ def _take_out(sdir: Path, copies: dict[str, str]) -> None:
     the log names it."""
     for name, digest in copies.items():
         try:
-            doc = json.loads((sdir / records.SOURCE_RECORD).read_bytes())
+            doc = json.loads(_bytes_of(sdir / records.SOURCE_RECORD))
             if name in {str(e.get("file") or "").rsplit("/", 1)[-1]
                         for e in doc.get("sidecars") or []}:
                 continue
@@ -994,8 +995,8 @@ def _source_fault(sdir: Path) -> str | None:
     with the bytes it says. None where the record is whole. A storage that
     can't say is waited for."""
     try:
-        listed, bad = rec.read_sums(str(sdir / SUMS))
-        doc = json.loads((sdir / records.SOURCE_RECORD).read_bytes())
+        listed, bad = _listed(sdir)
+        doc = json.loads(_bytes_of(sdir / records.SOURCE_RECORD))
     except FileNotFoundError as e:
         return f"{Path(e.filename).name} is not there"
     except ValueError:
@@ -1045,7 +1046,7 @@ def _mend(sdir: Path, staged: Path, mine: tuple[bytes, bytes]) -> None:
     if body != mine[0] and sums != mine[1]:
         return                                  # another's, both: it reads them itself
     try:
-        probe = rec.read_sums(str(sdir / SUMS))[0].get(records.PROBE_FILE)
+        probe = _listed(sdir)[0].get(records.PROBE_FILE)
     except OSError as e:
         _blame("the source record can't be read", e.strerror or "", sdir / SUMS)
         raise
@@ -1064,10 +1065,26 @@ def _mend(sdir: Path, staged: Path, mine: tuple[bytes, bytes]) -> None:
     log.warning("packager.library.source_mended", path=str(sdir))
 
 
+# Every look at a file of a source record is taken twice where it is refused
+# (_looked_twice), as a subtitle file's is.
+def _summed(sdir: Path) -> bool:
+    """Whether a source record's checksums.sha256, written last, is there."""
+    return _looked_twice((sdir / SUMS).is_file)
+
+
+def _bytes_of(path: Path) -> bytes:
+    return _looked_twice(path.read_bytes)
+
+
+def _listed(sdir: Path) -> tuple[dict[str, str], list[str]]:
+    """What a source record's checksums.sha256 lists, and its other lines."""
+    return _looked_twice(lambda: rec.read_sums(str(sdir / SUMS)))
+
+
 def _as_it_is(sdir: Path) -> tuple[bytes, bytes]:
     """A source record's source.json and checksums.sha256, their bytes."""
     try:
-        return (sdir / records.SOURCE_RECORD).read_bytes(), (sdir / SUMS).read_bytes()
+        return _bytes_of(sdir / records.SOURCE_RECORD), _bytes_of(sdir / SUMS)
     except OSError as e:
         _blame("the source record can't be read", e.strerror or "",
                sdir / records.SOURCE_RECORD, sdir / SUMS)
@@ -1080,10 +1097,13 @@ def _digest_at(path: Path) -> str | None:
     storage that fails is waited for, and nothing is said of the file. One
     file that fails for 10 minutes while the record's source.json reads fails
     the title (_one_file)."""
-    try:
+    def look() -> str:
         if not stat.S_ISREG(os.lstat(path).st_mode):
             return ""
         return rec.sha_file(str(path))
+
+    try:
+        return _looked_twice(look)
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as e:
@@ -1179,7 +1199,7 @@ def _add_package(
     files = look()
     original = Path(item.path)
     _check_original(original, lib.source.size_bytes, lib.source.qh1, "the original")
-    if not (sdir / SUMS).is_file():
+    if not _summed(sdir):
         raise PackageError(f"versions/{vid} is there, but its source sources/{sid} is not")
     open_staging(staging, _run(lib, handoff))
     vstage = staging / "version"
@@ -1448,7 +1468,7 @@ def _recorded_source(sdir: Path, source_id: str) -> tuple[dict[str, Any], list[S
     it holds (one written before the record logic kept only those may name
     others, which are no subtitle's)."""
     try:
-        doc = json.loads((sdir / records.SOURCE_RECORD).read_text())
+        doc = json.loads(_bytes_of(sdir / records.SOURCE_RECORD))
     except (OSError, ValueError) as e:
         if isinstance(e, OSError):              # a storage that fails says nothing of it
             _blame(f"sources/{source_id} can't be read", e.strerror or "",
@@ -1486,7 +1506,7 @@ def _completion(folder: Path, lib: ItemLibrary, files: list[_SubtitleFile]) -> _
     if json.loads(data) != record:
         raise _Moved(f"sources/{sid} changed while it was read")
     try:
-        listed, bad = rec.read_sums(str(sdir / SUMS))
+        listed, bad = _listed(sdir)
     except OSError as e:
         _blame(f"sources/{sid} can't be read", e.strerror or "", sdir / SUMS)
         raise
@@ -1682,7 +1702,7 @@ def _version_there(item: ClaimedItem, files: list[_SubtitleFile]) -> Placed:
         raise PackageError(f"versions/{vid} holds the record of another version or source")
     original = _original_in(vdir, version, lib)
     sdir = Path(lib.source.record_dir)
-    if not (sdir / SUMS).is_file():
+    if not _summed(sdir):
         raise PackageError(f"versions/{vid} is there, but its source sources/{sid} is not")
     _source, copies = _recorded_source(sdir, sid)
     _done_over_a_whole_record(vid, sdir)
@@ -1785,7 +1805,7 @@ def take_in(item: ClaimedItem, *, gone: Callable[[], bool] = lambda: False) -> P
         return _taken_in_there(item)
     outside: list[str] = []
     files = [_looked_at(f) for f in _subtitles_of(item, lib, outside)]
-    if os.path.lexists(sdir) and not (sdir / SUMS).is_file():
+    if os.path.lexists(sdir) and not _summed(sdir):
         raise PackageError(_unfinished(lib))
     original = Path(item.path)
     _at_its_arrival(original, lib)
@@ -1844,7 +1864,7 @@ def _taken_in_there(item: ClaimedItem) -> Placed:
     if original is None:
         raise PackageError(f"versions/{vid} keeps no original {lib.build.original_name}: a "
                            f"version folder is never written over")
-    if not (Path(lib.source.record_dir) / SUMS).is_file():
+    if not _summed(Path(lib.source.record_dir)):
         raise PackageError(f"versions/{vid} is there, but its source sources/{sid} is not")
     _done_over_a_whole_record(vid, Path(lib.source.record_dir))
     log.info("packager.library.reported_again", item_id=item.id, version_id=vid, taken_in=True)
