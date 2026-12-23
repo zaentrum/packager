@@ -239,24 +239,68 @@ def _lock_of(rig) -> Path:
     return path
 
 
-@pytest.mark.parametrize("number", [errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOSYS],
+@pytest.mark.parametrize("number", [errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOSYS, errno.EACCES,
+                                    errno.EPERM, errno.EINVAL, errno.EIO, errno.ESTALE],
                          ids=lambda n: errno.errorcode[n])
+@pytest.mark.parametrize("where", ["flock", "open"])
 @pytest.mark.parametrize("job", REUSING)
 def test_a_storage_that_refuses_the_lock_is_completed_all_the_same(
-    job: str, number: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    job: str, where: str, number: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import fcntl
 
     def flock(*_args) -> None:
         raise OSError(number, os.strerror(number))
 
+    def opened(path, *args, **kwargs):
+        if str(path).endswith(".lock"):
+            raise OSError(number, os.strerror(number), str(path))
+        return real(path, *args, **kwargs)
+
     rig = _short(job, tmp_path, monkeypatch)
-    monkeypatch.setattr(fcntl, "flock", flock)
+    real = os.open
+    if where == "flock":
+        monkeypatch.setattr(fcntl, "flock", flock)
+    else:
+        monkeypatch.setattr(os, "open", opened)
     monkeypatch.setattr(library, "_lock_refused", [])
     rig.run()
     _went_well(rig)
+    assert rig.broker.stop.waited == []
     assert _source_is_whole(rig.share.source_dir) == [COPY]
     assert library._lock_refused == [number]
+
+
+@pytest.mark.parametrize("job", REUSING)
+def test_a_lock_file_this_user_may_not_write_is_gone_on_without(
+    job: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _short(job, tmp_path, monkeypatch)
+    lock = _lock_of(rig)
+    lock.write_text("")
+    lock.chmod(0o444)
+    rig.run()
+    _went_well(rig)
+    assert _source_is_whole(rig.share.source_dir) == [COPY]
+
+
+def test_a_refused_lock_is_logged_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fcntl
+
+    import structlog
+
+    def flock(*_args) -> None:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    monkeypatch.setattr(library, "_lock_refused", [])
+    with structlog.testing.capture_logs() as logs:
+        for i in range(2):
+            with library._locked(tmp_path / f"s{i}", tmp_path):
+                pass
+    assert [e["event"] for e in logs] == ["packager.library.no_lock"]
 
 
 @pytest.mark.parametrize("job", REUSING)

@@ -1084,9 +1084,10 @@ in it too, which are an add's subtitle files.
 - **A lock**, `<staging>/.source-<sourceId>.lock` (`flock`), in the work
   tree and not in the title's record, held while the record is written; the
   file stays there. It is a help, not the guarantee: a share
-  may ignore it. One that refuses it (`ENOLCK`, `EOPNOTSUPP`, `ENOSYS`) is
-  written to without (`packager.library.no_lock`, once), and so is one that
-  another run keeps locked for two minutes.
+  may ignore it. One that refuses it, whatever it answers, or a lock file
+  this user may not write, is gone on without (`packager.library.no_lock`,
+  once for each answer), and so is one that another run keeps locked for two
+  minutes.
 - **The record is read again**: `checksums.sha256` lists `source.json` and
   every copy it names, and each listed file has those bytes. Read once it is
   written, and by a run with nothing to add. Where this run's `source.json`

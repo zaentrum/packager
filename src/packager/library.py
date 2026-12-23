@@ -836,10 +836,8 @@ def _source_into_the_record(
         _write_the_source(item, lib, staging, source)
 
 
-# What a storage says that locks no file, and the refusals this process has
-# met, each logged once.
-_NO_LOCKS = frozenset({errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS})
-_lock_refused: list[int] = []
+# The refusals of the lock this process has met, each logged once.
+_lock_refused: list[int | None] = []
 # How long a run waits for another's lock before it goes on without.
 _LOCK_SECONDS = 120.0
 
@@ -854,8 +852,8 @@ def _locked(sdir: Path, staging_root: Path) -> Iterator[None]:
     work tree every run of the title shares, <staging>/.source-<sourceId>.lock,
     which stays there; the kernel lets the lock go with its run. Not in the
     title's record: that holds only what the library's checker knows. A help
-    and no more: a share may ignore it, or refuse it, and a run that another
-    keeps waiting for _LOCK_SECONDS goes on without."""
+    and no more, since a share may ignore it: whatever refuses it, and a run
+    that another keeps waiting for _LOCK_SECONDS, is gone on without."""
     path = staging_root / f".source-{sdir.name}.lock"
     held: int | None = None
     try:
@@ -873,16 +871,14 @@ def _locked(sdir: Path, staging_root: Path) -> Iterator[None]:
                         break
                     _waits(sdir)
         except OSError as e:
-            if e.errno not in _NO_LOCKS:
-                _blame("the source record's lock can't be taken", e.strerror or "", path)
-                raise
             if e.errno not in _lock_refused:
                 _lock_refused.append(e.errno)
                 log.warning("packager.library.no_lock", path=str(path), why=e.strerror)
         yield
     finally:
         if held is not None:
-            os.close(held)
+            with suppress(OSError):
+                os.close(held)
 
 
 def _write_the_source(
