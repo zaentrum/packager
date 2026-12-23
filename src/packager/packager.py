@@ -4407,7 +4407,20 @@ class _SubtitleFile:
     data: bytes | None = None
     unread: str | None = None
     gone: bool = False
+    # The title's original: whether a storage that will not give this file
+    # gives that one (_unreadable).
+    original: Path | None = field(default=None, compare=False)
 
+
+# How long after its first look a file the packager may not read, or that
+# can't be read for a reason no wait mends, is looked at the second time.
+_SECOND_LOOK_SECONDS = 30.0
+_pause = time.sleep
+# How often a subtitle file that can't be read is looked at while its original
+# can be, one wait apart (30 s), before the title fails for it: 10 minutes.
+# With the original unreadable too it is the storage, waited for without end.
+_ALONE_LOOKS = 20
+_alone: dict[Path, int] = {}              # those looks, by the file
 
 # What a look says where a file is not there, where it is no file that can be
 # read, where the packager may not read it, and where it can't be read for a
@@ -4433,28 +4446,39 @@ def _looked_at(f: _SubtitleFile, *, again: bool = False) -> _SubtitleFile:
     asked for a second time (`again`), and then is `gone`: the run goes on
     without it and names it. One the packager may not read, or that can't be
     read for a reason no wait mends, asked twice, fails the run. Any other
-    answer says nothing about the file: NotReady, and the run waits for it."""
+    answer says nothing about the file: NotReady, and the run waits for it —
+    but not for ever for one file the storage gives the original of
+    (_unreadable)."""
     if f.data is not None or f.unread is not None:
         return f
     try:
-        return _read_subtitle(f)
+        look = _read_subtitle(f)
     except OSError as e:
         if e.errno in _NO_FILE:
             return replace(f, unread=e.strerror)
         if e.errno not in _NOT_THERE | _DENIED | _NO_WAIT_MENDS:
+            if _alone.pop(f.path, 0) >= _ALONE_LOOKS:
+                raise PackageError(f"a subtitle file can't be read for 10 minutes while the "
+                                   f"original can: {e.strerror}: {f.path}") from e
             raise _unreadable(f, e) from e
         if not again:
+            if e.errno not in _NOT_THERE:
+                _pause(_SECOND_LOOK_SECONDS)     # what refuses may be changing
             return _looked_at(f, again=True)
         if e.errno not in _NOT_THERE:
             raise PackageError(f"a subtitle file can't be read: {e.strerror}: {f.path}") from e
         log.warning("packager.subtitle_file.not_found", path=str(f.path))
         return replace(f, unread=e.strerror, gone=True)
+    _alone.pop(f.path, None)
+    return look
 
 
 def _unreadable(f: _SubtitleFile, error: OSError) -> NotReady:
     """The wait for a subtitle file that can't be read: for as long as it
     can't, and `moment`, so that one that reads in every wait and fails every
-    run fails its title in the end."""
+    run fails its title in the end. One that can't be read _ALONE_LOOKS times
+    while its original can is that file's trouble and no storage's: the wait
+    ends, and the run's next look fails the title, which names it."""
     reason = f"a subtitle file can't be read: {error.strerror or type(error).__name__}: {f.path}"
 
     def still() -> str | None:
@@ -4464,10 +4488,27 @@ def _unreadable(f: _SubtitleFile, error: OSError) -> NotReady:
             # Not there, kept from it, or nothing to wait for: the next run's
             # look says what becomes of the title.
             ends = _NOT_THERE | _NO_FILE | _DENIED | _NO_WAIT_MENDS
-            return None if e.errno in ends else reason
+            if e.errno in ends:
+                return None
+            if f.original is None or not _reads(f.original):
+                _alone.pop(f.path, None)
+                return reason
+            _alone[f.path] = _alone.get(f.path, 0) + 1
+            return reason if _alone[f.path] < _ALONE_LOOKS else None
+        _alone.pop(f.path, None)
         return None
 
     return NotReady(reason, still, moment=True)
+
+
+def _reads(path: Path) -> bool:
+    """Whether the storage gives a byte of the file at `path`."""
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+    except OSError:
+        return False
+    return True
 
 
 def _subtitle_files(
@@ -4502,6 +4543,7 @@ def _subtitle_files(
             label=label.strip() if isinstance(label, str) else "",
             forced=entry.get("forced") is True,
             asset_id=asset_id if isinstance(asset_id, str) and asset_id else None,
+            original=source,
         ))
     return out
 
