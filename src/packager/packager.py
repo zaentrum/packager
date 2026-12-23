@@ -5147,6 +5147,9 @@ def _is_there(what: str, path: Path) -> bool:
 _SHORT_SECONDS = 1.0
 _SHORT_SHARE = 0.0002
 _MPEG_CONTAINERS = ("mpegts", "mpeg")
+# A gap between a stream's packets this long is a hole in it, and no time it
+# holds: longer than any reordering of pictures.
+_HOLE_SECONDS = 0.5
 
 
 def _may_lack(seconds: float) -> float:
@@ -5178,10 +5181,9 @@ def _source_packets(path: Path, zero: float) -> tuple[dict[int, float], float]:
     """What a file holds from `zero` on, by stream index, and when its last
     packet ends: read off its packets, as no header tells it. A stream
     counts from its first key packet, as a copy of it does (a broadcast
-    recording may start between two). Its packets are added up where each
-    says how long it is (a hole in it is not in a package either); else it
-    lasts from its first to its last. A long film has millions of packets:
-    they are read from a file, never held at once."""
+    recording may start between two), to where its last ends, less its
+    holes. A long film has millions of packets: they are read from a file,
+    never held at once."""
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as listing:
         def read() -> None:
             listing.seek(0)
@@ -5199,11 +5201,12 @@ def _source_packets(path: Path, zero: float) -> tuple[dict[int, float], float]:
 
 
 def _held(lines: Iterable[str], zero: float) -> tuple[dict[int, float], float]:
-    """_source_packets, of ffprobe's listing."""
+    """_source_packets, of ffprobe's listing. The packets' own lengths are
+    not added up: a container may keep them in whole milliseconds, which
+    over a long track loses minutes."""
     first: dict[int, float] = {}
     last: dict[int, float] = {}
-    sums: dict[int, float] = {}
-    unsaid: set[int] = set()
+    holes: dict[int, float] = {}
     keyed: set[int] = set()
     end = 0.0
     for line in lines:
@@ -5217,13 +5220,11 @@ def _held(lines: Iterable[str], zero: float) -> tuple[dict[int, float], float]:
             keyed.add(index)
         if index not in keyed or (pts < zero and stop <= zero):
             continue
+        if index in last and pts - last[index] > _HOLE_SECONDS:
+            holes[index] = holes.get(index, 0.0) + pts - last[index]
         first[index] = min(first.get(index, pts), pts)
         last[index] = max(last.get(index, stop), stop)
-        if length is None:
-            unsaid.add(index)
-        else:
-            sums[index] = sums.get(index, 0.0) + length
-    return {i: last[i] - max(first[i], zero) if i in unsaid else sums[i] for i in first}, end
+    return {i: last[i] - max(first[i], zero) - holes.get(i, 0.0) for i in first}, end
 
 
 def _as_packaged(

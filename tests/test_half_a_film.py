@@ -207,12 +207,26 @@ def test_the_packets_of_a_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     said = "".join(f"stream_index={i}|pts_time={t}|duration_time={d}\n" for i, t, d in [
         (0, "5.000000", "1.000000"), (0, "6.000000", "1.000000"),
         (1, "0.000000", "1.000000"), (1, "4.500000", "1.000000"),
-        (2, "5.000000", "N/A"), (2, "9.000000", "N/A"),
-        (3, "N/A", "1.000000")])
+        (2, "5.000000", "N/A"), (2, "5.250000", "N/A"), (2, "5.500000", "N/A"),
+        (3, "5.000000", "1.000000"), (3, "10.000000", "1.000000"),        # a hole of 4 s
+        (4, "5.000000", "0.250000"), (4, "5.750000", "0.250000"),         # pictures
+        (4, "5.250000", "0.250000"), (4, "5.500000", "0.250000"),         # out of order
+        (5, "N/A", "1.000000")])
     _lists(monkeypatch, said)
     held, end = pk._source_packets(tmp_path / "film.mkv", 5.0)
-    # From the zero on: the packet before it is out, one across it counts.
-    assert held == {0: 2.0, 1: 1.0, 2: 4.0} and end == 9.0
+    # From the zero on: the packet before it is out, of one across it the rest.
+    assert held == {0: 2.0, 1: 0.5, 2: 0.5, 3: 2.0, 4: 1.0} and end == 11.0
+
+
+def test_lengths_kept_in_whole_milliseconds_lose_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AAC in Matroska: packets of 21.333 ms, each said to last 21."""
+    said = "".join(f"stream_index=0|pts_time={n * 1024 / 48000:.3f}|duration_time=0.021000\n"
+                   for n in range(4688))
+    _lists(monkeypatch, said)
+    held, _end = pk._source_packets(tmp_path / "film.mkv", 0.0)
+    assert held[0] == pytest.approx(100.0, abs=0.05)
 
 
 def test_a_stream_counts_from_its_first_key_packet(
