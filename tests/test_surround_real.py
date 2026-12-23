@@ -210,6 +210,29 @@ def test_a_stereo_film_gets_no_companion(tmp_path: Path, monkeypatch, films) -> 
     assert [v["AUDIO"] for v in _variants(root)] == ["audio"]
 
 
+def test_a_5_1_shorter_than_its_source_is_no_package(
+    tmp_path: Path, monkeypatch, films,
+) -> None:
+    monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    (tmp_path / "packages").mkdir()
+    package = pk._run_shaka_packager
+    cut: list[str] = []
+
+    def cut_short(source, videos, audio_meta, surround_meta, out_root, *args, **kwargs):
+        video, audio, surround = package(source, videos, audio_meta, surround_meta, out_root,
+                                         *args, **kwargs)
+        playlist = out_root / "hls" / surround[0]["id"] / "playlist.m3u8"
+        playlist.write_text(re.sub(r"#EXTINF:[\d.]+", "#EXTINF:0.100", playlist.read_text()))
+        cut.append(surround[0]["id"])
+        return video, audio, surround
+
+    monkeypatch.setattr(pk, "_run_shaka_packager", cut_short)
+    with pytest.raises(pk.PackageError, match="shorter than its source: a2 "):
+        pk.package_item(ITEM, str(films["six"]), "movie", title="six",
+                        options=pk.PackageOptions(surround_codec="eac3"))
+    assert cut == ["a2"]
+
+
 def test_a_track_the_language_settings_hide_gets_no_companion(
     tmp_path: Path, monkeypatch, films,
 ) -> None:

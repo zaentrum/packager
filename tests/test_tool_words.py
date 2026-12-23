@@ -116,6 +116,19 @@ def test_each_of_the_words_is_seen(
         pk._ffprobe(_file(tmp_path))
 
 
+def test_the_probe_of_a_source_record_asks_to_be_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record logic's own probe says `-v quiet`: ffprobe then says nothing of a read that
+    failed."""
+    def run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, PROBED, "" if "quiet" in args else READ_ERROR)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(NotReady, match="Read error"):
+        records.probe_original(_file(tmp_path))
+
+
 def test_what_a_file_is_called_and_says_of_itself_is_not_the_tool_speaking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -678,3 +678,67 @@ def test_a_copy_is_taken_out_where_the_list_is_refused_once(
         library._take_out(sdir, {COPY: rec.sha_bytes(b"mine\n")})
     assert not (sdir / COPY).exists() and slept == [30.0]
 
+
+# -------------------------------------------------- what else holds the record
+
+def test_a_new_record_is_looked_at_after_it_is_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """For each of the two jobs that write one: the probe is changed as the folder lands."""
+    for job in REUSING:
+        with monkeypatch.context() as mp:
+            rig = _rig(job, tmp_path / job, mp)
+            sdir = rig.share.source_dir
+            placed: list[int] = []
+            place = library.place
+
+            def placed_then_changed(staged: Path, target: Path, *, sdir=sdir, place=place,
+                                    placed=placed) -> bool:
+                done = place(staged, target)
+                if done and target == sdir:
+                    placed.append(1)
+                    (sdir / records.PROBE_FILE).write_bytes(b"changed\n")
+                return done
+
+            mp.setattr(library, "place", placed_then_changed)
+            mp.setattr(library, "_waits", lambda _s: None)
+            where = rig.share.original
+            rig.run()
+            assert placed, job
+            [error] = rig.catalog.errors
+            assert records.PROBE_FILE in error and "not whole" in error, error
+            assert rig.catalog.steps[rig.step] == "failed" and where.is_file(), job
+
+
+def test_a_record_is_not_mended_while_a_copy_is_missing(tmp_path: Path) -> None:
+    sdir = tmp_path / "s"
+    staged, mine = _mixed_record(sdir)
+    (sdir / COPY).unlink()
+    before = (sdir / library.SUMS).read_bytes()
+    library._mend(sdir, staged, mine)
+    assert (sdir / library.SUMS).read_bytes() == before
+
+
+def test_a_record_is_not_mended_where_both_lists_are_another_runs(tmp_path: Path) -> None:
+    sdir = tmp_path / "s"
+    staged, mine = _mixed_record(sdir)
+    before = (sdir / library.SUMS).read_bytes()
+    library._mend(sdir, staged, (b"ours\n", b"ours\n"))
+    assert (sdir / library.SUMS).read_bytes() == before
+    library._mend(sdir, staged, mine)                # one of them ours: it is mended
+    assert library._source_fault(sdir) is None
+
+
+def test_a_takein_reported_again_over_a_broken_record_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig("takein-v2", tmp_path, monkeypatch)
+    rig.catalog.dies = (COMPLETE, "before")
+    rig.dies()
+    (rig.share.source_dir / COPY).unlink()
+    monkeypatch.setattr(library, "_waits", lambda _s: None)
+    rig.run()
+    [error] = rig.catalog.errors
+    assert COPY in error and "not whole" in error, error
+    assert rig.catalog.steps[rig.step] == "failed"
+
