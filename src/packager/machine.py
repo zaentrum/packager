@@ -104,13 +104,18 @@ def make_beside(held: Path, folder: Path) -> None:
     is made in the folder opened before it, never by its path, so a share
     that goes after that look gets nothing made in its empty mount point:
     what is made is made on the share, or not at all. Raises FolderMissing
-    where it may not be made."""
+    where it may not be made; any other OSError names the whole path it was
+    about, not the name in the folder opened before it."""
     top = Path(os.path.commonpath([held, folder]))
     at: int | None = None
+    level = top
     try:
         at = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+        level = held
         os.stat(held.relative_to(top), dir_fd=at, follow_symlinks=False)
+        level = top
         for name in folder.relative_to(top).parts:
+            level = level / name
             with suppress(FileExistsError):
                 os.mkdir(name, dir_fd=at)
             below = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=at)
@@ -118,6 +123,8 @@ def make_beside(held: Path, folder: Path) -> None:
             at = below
     except FileNotFoundError as e:
         raise FolderMissing(e.errno, e.strerror, str(folder)) from e
+    except OSError as e:
+        raise OSError(e.errno, e.strerror, str(level)) from e
     finally:
         if at is not None:
             os.close(at)
