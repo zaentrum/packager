@@ -122,9 +122,10 @@ def test_a_titles_category_is_as_it_was(item_type, tmp_path: Path, monkeypatch) 
 
 class Binaries:
     """Stand-ins for what package_item runs: the probe of a 33 s 720p
-    H.264 clip with one English AAC track, a remux that writes nothing, a
-    shaka run that writes a small whole HLS tree, and a trickplay run
-    that writes one sprite. `trickplay` lists the folders it ran for."""
+    H.264 clip with one English AAC track, a look at its first picture that
+    finds none hidden, a remux that writes nothing, a shaka run that writes a
+    small whole HLS tree, and a trickplay run that writes one sprite.
+    `trickplay` lists the folders it ran for."""
 
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.root = tmp_path / "packages"
@@ -140,6 +141,7 @@ class Binaries:
             audio=[{"index": 1, "codec_name": "aac", "channels": 2,
                     "tags": {"language": "eng"}, "disposition": {"default": 1}}],
             subtitles=[], video_index=0))
+        monkeypatch.setattr(pk, "_hidden_start", lambda *_args: "")
         monkeypatch.setattr(pk, "_prepare_source", self._prepare)
         monkeypatch.setattr(pk, "_run_shaka_packager", self._shaka)
         monkeypatch.setattr(pk, "_generate_trickplay", self._sprites)
