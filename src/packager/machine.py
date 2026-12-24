@@ -49,15 +49,19 @@ class NotReady(Unavailable):
     memory), so it is not waited for for ever. `full`: a run filled the disk;
     one that does so again, with room before it, is too big for it. `moment`:
     a run met its share gone, and it is there again; that too is taken up
-    again only so often. `then`: a run that is over waits to record its
-    result; it goes on from there, and no work is done again."""
+    again only so often. `slow`: a read ran out of its time; a run that makes
+    it again takes as long, so it is taken up again only so often. `then`: a
+    run that is over waits to record its result; it goes on from there, and no
+    work is done again."""
 
     def __init__(self, reason: str, still: Callable[[], str | None] = lambda: None, *,
-                 limited: bool = False, full: bool = False, moment: bool = False) -> None:
+                 limited: bool = False, full: bool = False, moment: bool = False,
+                 slow: bool = False) -> None:
         super().__init__(reason, limited=limited)
         self.still = still
         self.full = full
         self.moment = moment
+        self.slow = slow
         self.then: Callable[[], object] | None = None
 
 

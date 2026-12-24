@@ -20,6 +20,7 @@ from test_library_real import Catalog
 from test_package_real import ITEM, _ffmpeg_major, _package
 
 from packager import packager as pk
+from packager import worker
 from packager.machine import NotReady
 from packager.renditions import PackageInputs, VideoInput, resolve_inputs
 
@@ -55,9 +56,14 @@ def test_a_hole_before_the_end_counts() -> None:
     assert _ends(*_at(0, 1, 2, 10, 40, 41)) == {0: 41.0}
 
 
-def test_pictures_out_of_their_order_are_one_part() -> None:
-    for times in ((0, 4, 2, 1, 3, 5), (0, 3, 5, 2, 1)):
-        assert _ends(*_at(*times), recording=True) == {0: 5.0}
+@pytest.mark.parametrize("recording", [False, True], ids=["file", "recording"])
+def test_pictures_out_of_their_order_are_one_part(recording: bool) -> None:
+    """A recording's parts are told by the times to decode at, which only
+    rise; by their own where there are none, over the little they reorder."""
+    lines = [f"stream_index=0|pts_time={shown}|dts_time={at}|flags=K_\n"
+             for at, shown in enumerate((0, 4, 2, 1, 3, 5))]
+    assert pk._reach(lines, 0.0, recording=recording) == {0: 5.0}
+    assert _ends(*_at(0, 0.16, 0.08, 0.04, 0.12, 0.2), recording=recording) == {0: 0.2}
 
 
 def test_a_recording_loses_only_the_gaps_ffmpeg_closes() -> None:
@@ -72,6 +78,24 @@ def test_a_recording_whose_clock_began_again_counts_both_parts() -> None:
     packets = _at(3600, 3601, 3602, 0, 1, 2)
     assert _ends(*packets, zero=3600.0, recording=True) == {0: 4.0}
     assert _ends(*packets, zero=3600.0) == {0: 2.0}
+
+
+@pytest.mark.parametrize("fall", [2, 8, 10, 15])
+def test_a_clock_that_falls_back_begins_a_part_however_little(fall: int) -> None:
+    """Recordings joined to one file: all of each is encoded, also where their
+    times run over one another, or are the same."""
+    packets = _at(*range(100, 111), *range(110 - fall, 121 - fall), *range(120 - fall, 131 - fall))
+    assert _ends(*packets, zero=100.0, recording=True) == {0: 30.0}
+
+
+def test_a_later_part_counts_whole_though_it_starts_before_the_zero() -> None:
+    packets = _at(*range(5000, 5011), *range(4990, 5021))
+    assert _ends(*packets, zero=5000.0, recording=True) == {0: 40.0}
+
+
+def test_times_that_shift_a_little_back_are_one_part() -> None:
+    packets = _at(0, 1, 2, 1.5, 2.5, 3.5)
+    assert _ends(*packets, recording=True) == {0: 3.5}
 
 
 @pytest.mark.parametrize("recording", [False, True], ids=["file", "recording"])
@@ -128,6 +152,8 @@ def test_where_a_package_s_rendition_ends_is_read_off_its_last_packets(
     playlist.write_text('#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n'
                         + "".join(f"#EXTINF:6.000,\nseg-{n}.m4s\n" for n in range(1, 8))
                         + "#EXT-X-ENDLIST\n")
+    for name in ("init.mp4", *(f"seg-{n}.m4s" for n in range(1, 8))):
+        (tmp_path / name).touch()
     asked = _says(monkeypatch, "pts_time=38.96|dts_time=38.88\npts_time=39.00|dts_time=38.92\n\n")
     assert pk._packaged_reach(playlist, 33.1) == 39.0
     # The init section and the last segments, joined: no seek, no whole read.
@@ -135,6 +161,10 @@ def test_where_a_package_s_rendition_ends_is_read_off_its_last_packets(
         str(tmp_path / name) for name in ("init.mp4", *(f"seg-{n}.m4s" for n in range(3, 8))))
     _says(monkeypatch, "")
     assert pk._packaged_reach(playlist, 33.1) == 33.1
+    # A listed segment that is gone: the swap refuses that package by name.
+    (tmp_path / "seg-5.m4s").unlink()
+    asked = _says(monkeypatch, "pts_time=39.00|dts_time=38.92\n")
+    assert pk._packaged_reach(playlist, 33.1) == 33.1 and not asked
 
 
 @pytest.mark.parametrize("recording", [False, True], ids=["file", "recording"])
@@ -429,23 +459,81 @@ def test_nothing_says_how_long_and_something_comes_after(run: _Run) -> None:
     assert run.again().check(_probe(whole=0, sound=[]), sound=0, v0=15.0) == []
 
 
-@pytest.mark.parametrize("read", ["_source_packets", "_decodes_from", "_ffprobe"],
-                         ids=["listing", "decode", "probe"])
-def test_a_read_that_runs_out_of_its_time_is_waited_for_and_not_for_ever(
-    run: _Run, read: str,
-) -> None:
+def _too_slow(run: _Run, read: str) -> list[int]:
+    """`read` runs out of its time whenever it is made; counts the tries."""
     tries: list[int] = []
 
     def slow(*args, **kwargs):
         tries.append(1)
-        raise subprocess.TimeoutExpired("ffprobe", 3600)
+        raise subprocess.TimeoutExpired(["ffprobe"], 3600)
 
     run.holds(s0=30.0, s1=30.0)
-    run.fake(read, (lambda path, zero, of=None: pk._by_tool("listing", path, slow))
-             if read == "_source_packets" else slow)
+    if read == "listing":           # the real reader, its ffprobe out of time
+        real = pk._source_packets
+        run.fake("_source_packets", lambda path, zero, of=None: real(path, zero, of))
+        run.mp.setattr(pk, "run_tool", slow)
+    else:
+        run.fake(read, slow)
+    return tries
+
+
+@pytest.mark.parametrize("read", ["listing", "_decodes_from", "_ffprobe"],
+                         ids=["listing", "decode", "probe"])
+def test_a_read_that_runs_out_of_its_time_is_made_once_in_a_run(run: _Run, read: str) -> None:
+    tries = _too_slow(run, read)
     with pytest.raises(NotReady, match="check the original and its storage") as waited:
         run.check(_probe(video=30), v0=15.0, a0=30.0)
-    assert waited.value.limited and len(tries) == 2
+    assert waited.value.slow and not waited.value.limited and len(tries) == 1
+
+
+def test_the_package_s_own_read_that_runs_out_of_its_time_is_made_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tries: list[int] = []
+
+    def slow(args, **kwargs):
+        tries.append(1)
+        raise subprocess.TimeoutExpired(args, 3600)
+
+    playlist = tmp_path / "playlist.m3u8"
+    playlist.write_text('#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6.0,\nseg-1.m4s\n')
+    (tmp_path / "init.mp4").touch()
+    (tmp_path / "seg-1.m4s").touch()
+    monkeypatch.setattr(subprocess, "run", slow)
+    with pytest.raises(NotReady, match="own rendition") as waited:
+        pk._packaged_reach(playlist, 6.0)
+    assert waited.value.slow and len(tries) == 1
+
+
+def test_a_title_is_run_three_times_for_a_read_out_of_time_and_then_fails(run: _Run) -> None:
+    """Every such run is hours: two waits, and then the step says what to do."""
+    tries = _too_slow(run, "_decodes_from")
+    consumer = SimpleNamespace(commit=lambda **kwargs: None, seek=lambda *args: None)
+    stop = SimpleNamespace(wait=lambda *args: False, is_set=lambda: False)
+    messages = worker.Messages(consumer, stop, "packager")
+    msg = SimpleNamespace(partition=lambda: 0, offset=lambda: 1, value=lambda: b"x",
+                          topic=lambda: "t")
+    runs: list[int] = []
+    failed: list[str] = []
+
+    def work() -> None:
+        runs.append(1)
+        run.again() if len(runs) > 1 else None
+        run.check(_probe(video=30), v0=15.0, a0=30.0)
+
+    while not failed and len(runs) < 20:
+        messages.handle(msg, work, failed.append)
+    assert len(runs) == 3 and len(tries) == 3
+    assert "check the original and its storage" in failed[0]
+
+
+def test_a_storage_that_is_away_is_waited_for_without_a_count(run: _Run) -> None:
+    """A read out of its time where the original can't be read either."""
+    _too_slow(run, "_decodes_from")
+    run.mp.setattr(pk, "storage_fails", lambda path: f"Input/output error: {path}")
+    with pytest.raises(NotReady, match="Input/output error") as waited:
+        run.check(_probe(video=30), v0=15.0, a0=30.0)
+    assert not waited.value.slow and waited.value.still()
 
 
 def test_a_decode_that_fails_on_the_file_refuses_and_says_so(run: _Run) -> None:
@@ -510,11 +598,36 @@ def test_a_lower_rung_shorter_than_v0_is_refused(run: _Run, own: bool) -> None:
 
 
 def test_every_lower_rung_is_held(run: _Run) -> None:
-    """v1's playlist says less than its segments hold; v2 is short."""
+    """v1 ends where nothing more can be decoded; v2 is short."""
     run.holds(s0=30.0, s1=30.0)
-    run.ends = {"v1": 30.0}
+    run.decodable = {0: 28.0}
     with pytest.raises(pk.PackageError, match=r"v2 \(90p\) holds 15.0 s of 30.0 s"):
-        run.check(_probe(video=30), v0=30.0, v1=20.0, v2=15.0, a0=30.0)
+        run.check(_probe(video=30), own=False, v0=30.0, v1=28.0, v2=15.0)
+
+
+def test_a_lower_rung_is_held_against_where_v0_s_packets_end(run: _Run) -> None:
+    """A variable frame rate: v0's playlist says less than its segments hold,
+    and a lower rung as long as that sum lacks the rest."""
+    run.holds(s0=39.0, s1=40.0)
+    run.ends = {"v0": 39.0}
+    probe = _probe(video=40, whole=40)
+    with pytest.raises(pk.PackageError, match=r"v1 \(90p\) holds 33.0 s of 39.0 s"):
+        run.check(probe, v0=33.0, v1=33.0, a0=40.0)
+    # A lower rung whose playlist alone says less is not looked at further.
+    run.ends = {"v0": 39.0, "v1": 39.0}
+    assert run.again().check(probe, v0=33.0, v1=20.0, a0=40.0) == []
+
+
+def test_a_stream_is_decoded_once_for_the_rungs_that_end_together(run: _Run) -> None:
+    """A recording is decoded from its start: once is enough where nothing
+    comes out."""
+    run.holds(s0=30.0, s1=30.0)
+    run.decodable = {0: 15.0, 1: 20.0}
+    probe = _probe(video=30, container="mpegts")
+    lost = run.check(probe, v0=20.0, v1=14.5, v2=14.45, a0=20.0)
+    assert [name.split(":")[0] for name, _ in lost] == ["v0", "a0", "v1", "v2"]
+    # v1 ends clearly before v0 and is looked at from there; v2 ends with v1.
+    assert [(index, at) for index, _, at, _ in run.decoded] == [(0, 21.0), (1, 21.0), (0, 15.5)]
 
 
 def test_a_lower_rung_is_held_against_v0_and_nothing_longer(run: _Run) -> None:
@@ -556,6 +669,17 @@ def test_without_a_probe_of_the_original_a_short_lower_rung_is_refused(run: _Run
     for own in (True, False):
         with pytest.raises(pk.PackageError, match=r"v1 \(90p\) holds 15.0 s of 30.0 s"):
             run.again().check(_probe(), own=own, v0=30.0, v1=15.0, a0=30.0)
+    # By its playlist's sum too, as nothing can be decoded.
+    run.ends = {"v1": 30.0}
+    with pytest.raises(pk.PackageError, match=r"v1 \(90p\) holds 28.0 s of 30.0 s"):
+        run.again().check(_probe(), own=False, v0=30.0, v1=28.0)
+    # And by where its packets end, where the sums are alike.
+    run.ends = {"v0": 39.0}
+    with pytest.raises(pk.PackageError, match=r"v1 \(90p\) holds 33.0 s of 39.0 s"):
+        run.again().check(_probe(), own=False, v0=33.0, v1=33.0)
+    # v0 is the measure, not the longest rung.
+    run.ends = {}
+    assert run.again().check(_probe(), own=False, v0=30.0, v1=40.0, v2=30.0) == []
 
 
 def test_a_short_rendition_of_an_original_the_storage_fails_is_waited_for(run: _Run) -> None:
@@ -659,6 +783,27 @@ def test_a_handoff_cut_short_is_not_packaged(
     _source(src)
     _refused(tmp_path, monkeypatch, src, _handoff(tmp_path, src, **how),
              rf"{names} holds 1\d\.\d s of (29\.9|30\.0) s")
+
+
+@REAL
+@pytest.mark.parametrize("ext", ["ts", "vob"])
+@pytest.mark.parametrize("cut", [None, 35, 58], ids=["whole", "cut-at-35", "cut-at-58"])
+def test_two_recordings_joined_to_one_file(
+    ext: str, cut: int | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Byte for byte, so the clock starts over halfway: all 60 s are the film."""
+    part = tmp_path / f"part.{ext}"
+    _ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=30",
+        "-f", "lavfi", "-i", "sine=duration=30:sample_rate=48000",
+        "-c:v", "mpeg2video", "-q:v", "3", "-c:a", "mp2", str(part))
+    src = tmp_path / f"film.{ext}"
+    src.write_bytes(part.read_bytes() * 2)
+    inbox = _handoff(tmp_path, src, contract=False, top=cut)
+    if cut is None:
+        _package(tmp_path, monkeypatch, src, inbox)
+    else:
+        _refused(tmp_path, monkeypatch, src, inbox,
+                 rf"v0 \(180p\) holds {cut}\.\d s of (59|60)\.\d s")
 
 
 @REAL

@@ -406,7 +406,7 @@ versions and extras alike:
 | Rendition | Held against |
 |---|---|
 | v0 in a file of its own, and its sound, stereo and 5.1 | the original: picture with picture, each sound track with its own |
-| a lower rung | v0, whatever the original holds |
+| a lower rung | v0, by where their packets end, whatever the original holds |
 
 The original's length is the one the stream says itself, else
 `renditions.json`'s `source.durationMs`, else the file's by a probe. That
@@ -414,11 +414,16 @@ length may be the sound's, a subtitle's or wrong, so a rendition that is
 shorter by more than the measure above is then held against where the
 original's packets end: the start of the stream's last one, a packet marked to
 be discarded (what an edit list cuts off) or corrupt not counted. A hole before
-it counts, as a rendition keeps it; in an MPEG stream (`.ts`, `.mpg`) a gap of
-more than 10 s does not, as ffmpeg closes it. The original is read once more
-for that, and always for an MPEG stream, which gives no length of its own. A
-rendition ends where its playlist says, or with its latest packet where that is
-later (a playlist may say less than its segments hold).
+it counts, as a rendition keeps it. The original is read once more for that,
+and always for an MPEG stream (`.ts`, `.mpg`, `.vob`), which gives no length of
+its own. A rendition ends where its playlist says, or with its latest packet
+where that is later (a playlist may say less than its segments hold).
+
+An MPEG stream is counted in parts, in the order of the file. Where its clock
+starts over (a time to decode at falls back by more than 1 s, as where
+recordings are joined to one file) a new part begins and its length is added:
+all of each part is encoded. A gap of more than 10 s counts for nothing, as
+ffmpeg closes it.
 
 A rendition that ends before that is not refused yet: the original is decoded
 from where it ends, until one picture, or some sound, comes out (a recording
@@ -429,9 +434,15 @@ from its start, as the transcoder reads it).
 | gives something | the step fails |
 | gives nothing: the file ends there | the package is done and says so (below) |
 | fails on the file | the step fails, saying that the original can't be read there |
-| fails by the storage, or runs over an hour (as the probe or the listing may) | waited for and tried again; a time-out fails the title after so long: check the original and its storage, then package it again |
+| fails by the storage | waited for and tried again |
+| runs over an hour (as the listing may) | tried in two more runs, then the title fails: check the original and its storage, then package it again |
 
 Where the packets can't be listed (a damaged file), the decode alone tells.
+
+**A telecined film with a gap in its picture** is refused as well: the
+transcoder's inverse telecine closes the gap, so the picture it hands over ends
+early and parts from the sound. Another encode gives the same, and such a film
+stays failed until the transcoder is mended.
 
 The failed step names the rendition, its height or its sound's language, and
 both lengths:
@@ -458,10 +469,10 @@ all the same. Not found by this:
 - an original that is itself cut short: the package holds all the file does
   (one played as it is fails, as above);
 - an end that is missing from a file whose packets can't be listed and whose
-  header gives too short a length, or from a recording whose clock began again
-  over the same times;
+  header gives too short a length;
 - up to 1 s (0.02 %) at the end, and before that the original's last picture,
   however long it is held;
+- up to 1 s where the clock of an MPEG stream falls back by no more than that;
 - a middle that is missing while the end is there: a rendition keeps its
   times across the hole, and is as long as before.
 

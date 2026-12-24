@@ -140,6 +140,10 @@ CATALOG_ERROR_SECONDS = 300.0
 # may take hours, and something else than a share may be at work.
 MOMENTS = 3
 
+# How often a message is taken up again whose run met a read that ran out of
+# its time (NotReady.slow): such a run is hours. The next one fails its title.
+SLOW_READS = 2
+
 # How often a message that waits for the machine reports that its run goes on.
 # The catalog takes a run silent for two hours for dead and sends its event
 # again, maybe to another worker: two would build one title in one folder.
@@ -230,9 +234,10 @@ class Messages:
         # And what the machine must be able to do before it is tried again.
         self._not_ready: dict[tuple[int, int, bytes], _Wait] = {}
         # And which filled the disk already, and how often one met its share
-        # gone for a moment.
+        # gone for a moment, and a read that ran out of its time.
         self._filled: set[tuple[int, int, bytes]] = set()
         self._moments: dict[tuple[int, int, bytes], int] = {}
+        self._slow: dict[tuple[int, int, bytes], int] = {}
 
     def handle(self, msg: Any, work: Callable[[], object], failed: Callable[[str], object],
                alive: Callable[[bool], tuple[str, bool]] = lambda _first: ("", True),
@@ -322,6 +327,7 @@ class Messages:
         self._not_ready.pop(place, None)
         self._filled.discard(place)
         self._moments.pop(place, None)
+        self._slow.pop(place, None)
         self._consumer.commit(message=msg)
 
     def _over(self, place: tuple[int, int, bytes], wait: _Wait,
@@ -356,10 +362,14 @@ class Messages:
         return None
 
     def _too_often(self, place: tuple[int, int, bytes], error: Unavailable | Unrecorded) -> bool:
-        """Whether the message's run has filled the disk a second time, or met
-        its share gone for a moment more than MOMENTS times."""
+        """Whether the message's run has filled the disk a second time, met
+        its share gone for a moment more than MOMENTS times, or a read out of
+        its time more than SLOW_READS times."""
         if not isinstance(error, NotReady):
             return False
+        if error.slow:
+            self._slow[place] = self._slow.get(place, 0) + 1
+            return self._slow[place] > SLOW_READS
         if error.moment:
             self._moments[place] = self._moments.get(place, 0) + 1
             return self._moments[place] > MOMENTS
