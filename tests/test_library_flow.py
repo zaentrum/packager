@@ -49,7 +49,7 @@ def _raw_probe(codec: str = "hevc") -> dict:
         ],
         "chapters": [{"id": 0, "start_time": "0.000000", "end_time": "33.000000",
                       "tags": {"title": "Chapter 1"}}],
-        "format": {"format_name": "matroska,webm", "duration": "33.000000",
+        "format": {"format_name": "matroska,webm", "nb_streams": 2, "duration": "33.000000",
                    "bit_rate": "5000000", "tags": {"ENCODER": "Lavf61.7.100"}},
     }
 
@@ -77,7 +77,7 @@ class Binaries:
         monkeypatch.setattr(pk, "_check_against_original", lambda *_args: [])
         monkeypatch.setattr(records, "probe_original",
                             lambda path: records.OriginalProbe(_raw_probe(self.codec),
-                                                               "ffprobe version test"))
+                                                               "ffprobe version 7.1"))
         monkeypatch.setattr(worker, "probe_source", lambda _path: dict(SOURCE_BLOCK))
 
     def _probe(self, path: Path) -> pk._Probe:
