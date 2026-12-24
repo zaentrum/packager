@@ -5420,15 +5420,16 @@ def _reach(lines: Iterable[str], zero: float, *, recording: bool = False) -> dic
 
 
 def _packaged_reach(playlist: Path, seconds: float) -> float:
-    """The time of the latest packet of a package's rendition, read off the
-    last half minute of the `seconds` its playlist says; `seconds` where
-    none is listed. A playlist may say less than its segments hold (a
-    variable frame rate)."""
+    """The time of the latest packet of a package's rendition, read off its
+    init section and last segments, joined; `seconds` where none is listed.
+    A playlist may say less than its segments hold (a variable frame rate).
+    Not through the playlist: a seek in one fails in some ffmpeg versions."""
     def read() -> float:
+        init, *segments = hls.playlist_uris(playlist.read_text())
+        parts = "|".join(str(playlist.parent / name) for name in (init, *segments[-5:]))
         listed = run_tool(
-            ["ffprobe", "-v", "error", "-allowed_extensions", "ALL", "-read_intervals",
-             f"{max(0.0, seconds - 30):.3f}%", "-show_entries", "packet=pts_time,dts_time",
-             "-of", "compact=p=0", str(playlist)], reads=(playlist,), capture_output=True,
+            ["ffprobe", "-v", "error", "-show_entries", "packet=pts_time,dts_time",
+             "-of", "compact=p=0", f"concat:{parts}"], reads=(playlist,), capture_output=True,
             text=True, errors="replace", check=True, stdin=subprocess.DEVNULL, timeout=3600)
         times = [t for line in listed.stdout.splitlines() for part in line.split("|")
                  if (t := _seconds(part.partition("=")[2])) is not None]

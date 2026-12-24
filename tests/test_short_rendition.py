@@ -124,11 +124,17 @@ def _says(monkeypatch: pytest.MonkeyPatch, stdout: str) -> list[list[str]]:
 def test_where_a_package_s_rendition_ends_is_read_off_its_last_packets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    playlist = tmp_path / "playlist.m3u8"
+    playlist.write_text('#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n'
+                        + "".join(f"#EXTINF:6.000,\nseg-{n}.m4s\n" for n in range(1, 8))
+                        + "#EXT-X-ENDLIST\n")
     asked = _says(monkeypatch, "pts_time=38.96|dts_time=38.88\npts_time=39.00|dts_time=38.92\n\n")
-    assert pk._packaged_reach(tmp_path / "playlist.m3u8", 33.1) == 39.0
-    assert asked[0][asked[0].index("-read_intervals") + 1] == "3.100%"
+    assert pk._packaged_reach(playlist, 33.1) == 39.0
+    # The init section and the last segments, joined: no seek, no whole read.
+    assert asked[0][-1] == "concat:" + "|".join(
+        str(tmp_path / name) for name in ("init.mp4", *(f"seg-{n}.m4s" for n in range(3, 8))))
     _says(monkeypatch, "")
-    assert pk._packaged_reach(tmp_path / "playlist.m3u8", 33.1) == 33.1
+    assert pk._packaged_reach(playlist, 33.1) == 33.1
 
 
 @pytest.mark.parametrize("recording", [False, True], ids=["file", "recording"])
@@ -707,6 +713,10 @@ def test_a_whole_handoff_of_a_film_whose_lengths_differ_is_packaged(
     _source(src, picture, sound)
     manifest, root = _package(tmp_path, monkeypatch, src, _handoff(tmp_path, src))
     assert (root / ".complete").exists() and len(manifest["renditions"]["video"]) == 2
+    # The last segments alone give the latest packet's time in the package.
+    for name, seconds in (("v0", picture), ("a0", sound)):
+        last = pk._packaged_reach(root / "hls" / name / "playlist.m3u8", 0.0)
+        assert last == pytest.approx(seconds, abs=0.2), name
 
 
 @REAL
