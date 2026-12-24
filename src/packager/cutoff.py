@@ -4,7 +4,9 @@ A file that lost its end still says in its head how long its parts are: an MP4
 of its media data, a Matroska file of its Segment. Its streams may all seem
 long enough, a held picture being stored early, or may lack less than any
 rendition may; the bytes that are not there say it all the same. A few heads
-are read, never the media."""
+are read, never the media: unbuffered, since a buffer takes the size the
+storage suggests, and one of a megabyte reads a file of many fragments
+whole."""
 
 from __future__ import annotations
 
@@ -27,10 +29,10 @@ def missing_bytes(path: Path) -> int:
     container says; 0 where it does not, or where it says nothing of it (a
     container that is neither, a Segment of unknown size, as a writer that
     could not go back leaves it)."""
-    with path.open("rb") as f:
+    with path.open("rb", buffering=0) as f:
         size = f.seek(0, 2)
         f.seek(0)
-        head = f.read(8)
+        head = _take(f, 8)
         if head[:4] == _EBML:
             return _matroska(f, size)
         if head[4:8] in _MP4_FIRST:
@@ -38,11 +40,20 @@ def missing_bytes(path: Path) -> int:
     return 0
 
 
+def _take(f: BinaryIO, count: int) -> bytes:
+    """The next `count` bytes, fewer only where the file ends: an unbuffered
+    read may give less than it was asked for."""
+    data = f.read(count)
+    while len(data) < count and (more := f.read(count - len(data))):
+        data += more
+    return data
+
+
 def _mp4(f: BinaryIO, size: int) -> int:
     at = 0
     while at + 8 <= size:
         f.seek(at)
-        head = f.read(16)
+        head = _take(f, 16)
         length, kind = struct.unpack_from(">I4s", head)
         least = 8
         if length == 1 and len(head) == 16:
@@ -58,11 +69,11 @@ def _mp4(f: BinaryIO, size: int) -> int:
 def _vint(f: BinaryIO) -> tuple[int, int] | None:
     """An EBML number at the file's place: its value without the marker bit,
     and how many bytes it takes."""
-    first = f.read(1)
+    first = _take(f, 1)
     if not first or not first[0]:
         return None
     width = 9 - first[0].bit_length()
-    rest = f.read(width - 1)
+    rest = _take(f, width - 1)
     if len(rest) != width - 1:
         return None
     return int.from_bytes(bytes([first[0] & (0xFF >> width)]) + rest, "big"), width
@@ -71,10 +82,10 @@ def _vint(f: BinaryIO) -> tuple[int, int] | None:
 def _matroska(f: BinaryIO, size: int) -> int:
     f.seek(0)
     for _ in range(_HEADS):
-        marker = f.read(1)
+        marker = _take(f, 1)
         if not marker or not marker[0]:
             break
-        ident = marker + f.read(8 - marker[0].bit_length())
+        ident = marker + _take(f, 8 - marker[0].bit_length())
         read = _vint(f)
         if read is None:
             break

@@ -4,6 +4,7 @@ rendition may lack, leaves every length looking right."""
 
 from __future__ import annotations
 
+import io
 import os
 import struct
 from pathlib import Path
@@ -87,6 +88,36 @@ def test_a_matroska_file_that_ends_inside_its_segment(
                          ids=["empty", "a-byte", "avi", "half-a-head", "mpeg"])
 def test_a_file_that_says_nothing_of_it(data: bytes, tmp_path: Path) -> None:
     assert _missing(tmp_path, data) == 0
+
+
+def test_no_more_than_the_heads_is_read_of_a_file_of_many_fragments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A buffer is as large as the storage suggests, a megabyte on a share: it
+    would be filled anew at nearly every head."""
+    path = tmp_path / "f.mp4"
+    path.write_bytes(_box("ftyp", b"isom") + 200 * (
+        _box("moof", b"f" * 40) + _box("mdat", b"d" * 5000)))
+    read: list[int] = []
+
+    class Counted(io.FileIO):
+        def read(self, count: int = -1) -> bytes:
+            got = super().read(count)
+            read.append(len(got))
+            return got
+
+        def readinto(self, buffer) -> int:
+            got = super().readinto(buffer)
+            read.append(got)
+            return got
+
+    def opened(self: Path, mode: str = "r", buffering: int = -1, **_more):
+        raw = Counted(self, mode)
+        return raw if buffering == 0 else io.BufferedReader(raw, 1 << 20)
+
+    monkeypatch.setattr(Path, "open", opened)
+    assert cutoff.missing_bytes(path) == 0
+    assert 0 < sum(read) <= 402 * 16      # one head for each box
 
 
 def test_the_run_is_refused_for_a_cut_file_and_says_which(tmp_path: Path) -> None:
