@@ -141,9 +141,20 @@ def test_gone_after_a_wait_drops_what_was_built(rig: Rig) -> None:
     _nothing_of_it(rig, logs)
 
 
+@rigs(["item-v1", "extra-v1"])
+def test_what_another_put_into_the_title_s_folder_stays(rig: Rig) -> None:
+    _asked(rig, 503, _gone(rig))
+    root = _placed(rig)
+    rig.broker.stop.on_wait = lambda _n: (root / "poster.jpg").write_text("another's\n")
+    rig.run()
+    assert rig.broker.committed == 1 and rig.catalog.errors == []
+    assert [p.name for p in root.iterdir()] == ["poster.jpg"]
+
+
 @rigs(ALL)
-def test_a_plain_500_is_not_waited_for_without_end(rig: Rig) -> None:
-    _asked(rig, *[500] * 11)
+@pytest.mark.parametrize("how", [500, httpx.DecodingError("not gzip")], ids=["500", "undecoded"])
+def test_a_plain_500_is_not_waited_for_without_end(rig: Rig, how: object) -> None:
+    _asked(rig, *[how] * 11)
     logs = rig.run()
     assert rig.broker.stop.waited == [worker.CATALOG_PAUSE_SECONDS] * 10
     assert len([e for e in logs if e["event"].endswith(".catalog.not_asked")]) == 1
