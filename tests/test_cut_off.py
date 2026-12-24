@@ -134,6 +134,22 @@ def test_an_avi_that_ends_inside_its_movie_list(data: bytes, missing: int, tmp_p
     assert _missing(tmp_path, data) == missing
 
 
+@pytest.mark.parametrize(("data", "whole"), [
+    (_mkv(), True),
+    (_mkv(void=True) + b"\0" * 20, True),
+    (_mkv()[:-30], False),
+    (_mkv(unknown=True), False),
+    (_mkv()[:12], False),
+    (MP4, False),
+], ids=["whole", "more-after", "cut", "unknown", "half-a-head", "mp4"])
+def test_a_matroska_file_that_says_its_length_and_is_that_long(
+    data: bytes, whole: bool, tmp_path: Path,
+) -> None:
+    path = tmp_path / "f"
+    path.write_bytes(data)
+    assert cutoff.whole_segment(path) is whole
+
+
 def test_no_more_than_the_heads_is_read_of_a_file_of_many_fragments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -193,8 +209,11 @@ def test_a_storage_that_fails_the_look_at_a_file_s_end_is_waited_for(
         raise OSError(5, "Input/output error") if fails == "gone" else PermissionError(13, "no")
 
     monkeypatch.setattr(cutoff, "missing_bytes", looks)
+    monkeypatch.setattr(cutoff, "whole_segment", looks)
     with pytest.raises(NotReady if fails == "gone" else PermissionError):
         pk._check_whole(tmp_path / "f", [], "re-encode it")
+    with pytest.raises(NotReady if fails == "gone" else PermissionError):
+        pk._says_all_is_there(tmp_path / "f")
 
 
 # ------------------------------------------------------------ real files

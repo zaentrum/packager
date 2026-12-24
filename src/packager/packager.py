@@ -5363,14 +5363,31 @@ def _stated_end(probe: _Probe, stream: dict[str, Any]) -> float | None:
     return min(end, whole) if end is not None and whole > 0 else end
 
 
+def _says_all_is_there(path: Path) -> bool:
+    """Whether a Matroska file says how long it is and is that long
+    (cutoff.whole_segment): NotReady where the storage fails the look."""
+    try:
+        return cutoff.whole_segment(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as e:
+        _blame("the source can't be read", e.strerror or "", path)
+        raise
+
+
 def _stops_short(
-    probe: _Probe, stream: dict[str, Any], kind: str, listed: _Listed, of: str,
+    probe: _Probe, stream: dict[str, Any], kind: str, listed: _Listed, of: str, path: Path,
 ) -> str | None:
     """Why the stream of a file is not all there by the file's own word: its
     packets end before the end it states, or, where the reader says the file is
     damaged and it states none, before the file does. None where neither is
     so: a stream that states a shorter length, or one that states none of a
-    file that is whole, ends where its packets do. `of` names the file."""
+    file that is whole, ends where its packets do. `of` names the file at
+    `path`.
+
+    A Matroska file that says how long it is, holds all of that and is read
+    without complaint is believed over its tags: a tool that cuts a film may
+    copy the DURATION tags of the whole one along."""
     index = stream.get("index")
     end = listed.ends.get(index)
     if end is None:
@@ -5381,6 +5398,8 @@ def _stops_short(
     stated = _stated_end(probe, stream)
     if stated is not None:
         if end >= stated - _may_lack(stated):
+            return None
+        if not listed.damaged and _says_all_is_there(path):
             return None
         return f"{named} states {stated:.1f} s and ends at {end:.1f} s"
     whole = probe.duration_ms / 1000
@@ -5462,7 +5481,7 @@ def _check_lengths(
         # look whole while another stream has lost its end.
         kind = "sound" if stream is not probe.video else "picture"
         holder = "the original" if path == original else "its file"
-        if (why := _stops_short(probe, stream, kind, listed, holder)) is not None:
+        if (why := _stops_short(probe, stream, kind, listed, holder, path)) is not None:
             _blame("the package is shorter than its source", "", path)
             raise PackageError(f"the package is shorter than its source: {name} holds "
                                f"{got:.1f} s of {expected:.1f} s ({why}): {mend}")
@@ -5791,7 +5810,7 @@ def _check_against_original(
                 return
         want = reaches().get(stream["index"])
         if (why := _stops_short(probe, stream, "picture" if kind == "v" else "sound",
-                                listing, "the original")) is not None:
+                                listing, "the original", original)) is not None:
             # Another encode gives the same: the original itself lacks it.
             _blame("the package is shorter than its source", "", original)
             raise PackageError(f"the package is shorter than its source: {labels[name]} holds "

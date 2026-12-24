@@ -414,6 +414,11 @@ missing. So in the same listing the step also fails
   says the file is damaged (`File ended prematurely`, `partial file`, bytes
   that are no Matroska element).
 
+A Matroska file that says how long its Segment is, holds all of that and is
+read without complaint is believed over its tags: a tool that cuts a film may
+copy the `DURATION` tags of the whole one along. So a Matroska tag counts only
+where the Segment has no size or the reader says the file is damaged.
+
 A track that is shorter on purpose says so in its file, or says nothing and ends
 where its packets do in a whole file. The message names the stream:
 `… a0 holds 34.7 s of 40.0 s (the original's sound stream 1 (English) states
@@ -524,8 +529,10 @@ all the same. Not found by this:
 - an original that lost its end where neither its container nor a stream of it
   says more than is there: an MPEG stream (`.ts`, `.mpg`, `.vob`) cut at any
   byte, a Matroska file without a Segment size or lengths, a file that was
-  written again from a damaged one, so that its heads say what it holds, an AVI
-  cut where one of its `RIFF` lists ends or written without list sizes;
+  written again from a damaged one, so that its heads say what it holds (a
+  Matroska file even where the `DURATION` tags of the whole one came along, as
+  they do in a healthy cut), an AVI cut where one of its `RIFF` lists ends or
+  written without list sizes;
 - one stream-copy quality of a recording whose clock jumps that lacks pictures
   after the jump: the old clock's last picture, shown as late as the jump, makes
   it long enough;

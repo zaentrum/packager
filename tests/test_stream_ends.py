@@ -13,6 +13,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
+from test_cut_off import _mkv
 from test_half_a_film import REAL, _check, _probed, _stream
 from test_healthy_lengths import BURSTS, HELD, _ff, _film, _handoff
 from test_package_real import _package
@@ -120,6 +121,29 @@ def test_a_stream_ends_with_its_latest_packet_not_the_last_listed() -> None:
     lines = [f"stream_index=0|pts_time={at}|duration_time=1.0|flags=K_\n"
              for at in (0.0, 3.0, 1.0, 2.0)]
     assert pk._listed(lines, 0.0, recording=False).ends == {0: 4.0}
+
+
+@pytest.mark.parametrize(("data", "damaged", "held"), [
+    # All there and read without complaint: the tag is not the last word.
+    (_mkv(), "", False),
+    # Its end is zeros, which no size tells.
+    (_mkv(), "invalid as first byte of an ebml number", True),
+    (_mkv()[:-30], "", True),
+    # Written where the writer could not go back: nothing says how long it is.
+    (_mkv(unknown=True), "", True),
+    # Not Matroska: its lengths are its own heads'.
+    (b"\0\0\0\x10ftypisom\0\0\0\0", "", True),
+], ids=["whole", "damaged", "cut", "unknown-size", "mp4"])
+def test_a_matroska_file_that_is_all_there_is_believed_over_its_tags(
+    data: bytes, damaged: str, held: bool, tmp_path: Path,
+) -> None:
+    sound = _stream(1, DURATION="00:01:40.000")
+    listed = pk._listed(_held_lines((0, 100.0), (1, 60.0), damaged=damaged), 0.0, recording=False)
+    path = tmp_path / "film"
+    path.write_bytes(data)
+    why = pk._stops_short(_probed(_stream(0, 100), sound), sound, "sound", listed,
+                          "the original", path)
+    assert (why is not None) is held
 
 
 @pytest.mark.parametrize(("said", "damaged"), [
@@ -273,6 +297,28 @@ WHOLE = {
     # A copy keeps pictures past where the list ends them: the sound tells.
     "edit-list-ends-early": (_end_trimmed, None, 9.0),
 }
+
+
+@REAL
+@pytest.mark.parametrize("how", ["as-it-is", "handoff"])
+def test_a_part_of_a_film_that_kept_the_whole_one_s_tags_is_packaged(
+    how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second half, by mkvmerge without its statistics: every stream keeps
+    the DURATION of the whole film, and the second sound ends half way."""
+    if shutil.which("mkvmerge") is None:
+        pytest.skip("needs mkvmerge")
+    made, part = tmp_path / "made.mkv", tmp_path / "part.mkv"
+    _ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=40", "-f", "lavfi", "-i",
+        "sine=duration=40:sample_rate=48000", "-f", "lavfi", "-i",
+        "sine=frequency=660:duration=30:sample_rate=48000", "-map", "0:v", "-map", "1:a", "-map",
+        "2:a", "-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-c:a", "aac", made)
+    subprocess.run(["mkvmerge", "-q", "--disable-track-statistics-tags", "--split",
+                    "parts:00:00:20-00:00:40", "-o", str(part), str(made)], check=True)
+    assert float(pk._ffprobe(part).audio[1]["tags"]["DURATION"].split(":")[-1]) > 25
+    inbox = _handoff(tmp_path, part) if how == "handoff" else None
+    _, root = _package(tmp_path, monkeypatch, part, inbox)
+    assert hls.playlist_stats(root / "hls" / "a1" / "playlist.m3u8").duration < 11
 
 
 @REAL

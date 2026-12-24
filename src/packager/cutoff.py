@@ -36,12 +36,21 @@ def missing_bytes(path: Path) -> int:
         f.seek(0)
         head = _take(f, 12)
         if head[:4] == _EBML:
-            return _matroska(f, size)
+            return _matroska(f, size) or 0
         if head[4:8] in _MP4_FIRST:
             return _mp4(f, size)
         if head[:4] == b"RIFF" and head[8:] == b"AVI ":
             return _avi(f, size)
     return 0
+
+
+def whole_segment(path: Path) -> bool:
+    """Whether the file is a Matroska file that says how long its Segment is,
+    and holds all of it."""
+    with path.open("rb", buffering=0) as f:
+        size = f.seek(0, 2)
+        f.seek(0)
+        return _take(f, 4) == _EBML and _matroska(f, size) == 0
 
 
 def _take(f: BinaryIO, count: int) -> bytes:
@@ -105,7 +114,9 @@ def _vint(f: BinaryIO) -> tuple[int, int] | None:
     return int.from_bytes(bytes([first[0] & (0xFF >> width)]) + rest, "big"), width
 
 
-def _matroska(f: BinaryIO, size: int) -> int:
+def _matroska(f: BinaryIO, size: int) -> int | None:
+    """By how many bytes the Segment ends after the file does; None where no
+    Segment says how long it is."""
     f.seek(0)
     for _ in range(_HEADS):
         marker = _take(f, 1)
@@ -121,4 +132,4 @@ def _matroska(f: BinaryIO, size: int) -> int:
         if ident == _SEGMENT:
             return max(0, f.tell() + length - size)
         f.seek(length, 1)
-    return 0
+    return None
