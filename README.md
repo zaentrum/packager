@@ -643,19 +643,27 @@ holds every picture and gives each hidden one a single tick of time (1/90000 s
 or less) directly before the first picture of the cut, so a player decodes
 them and goes straight on (`packager.hidden_start`). Every picture's bytes are
 the file's, sound and subtitles are where the file has them, and the playlists
-add up to what the file shows.
+add up to what the file shows. The first picture of the cut begins late by
+those ticks; every later one is at its time.
 
-| position in the package | picture |
+The hidden pictures are in the package, so some can still be seen:
+
+| where | picture from before the cut |
 |---|---|
-| exactly 0, not yet playing | the key picture the cut falls behind, from before the cut |
-| 0 to the hidden pictures' ticks (under 1 ms for 90 of them) | pictures from before the cut |
-| from there on | the cut's own |
+| first entry of the I-frame playlist (trick play) | the key picture the cut falls behind |
+| paused at 0, not yet playing, and a seek to 0 | the same |
+| 0 to the hidden pictures' ticks (under 1 ms for 90 of them) | the hidden ones |
+| autoplay in Chrome, long hidden group | one of them, for a moment |
 
-Such a file is refused, with the reason, where its edit list also hides
-pictures after the ones it shows (an end or a middle cut off by the list
-alone), or hides more pictures than fit before the second shown one. A cut
-MP4 whose pictures are decoded in their order is copied with its edit list,
-as before.
+This is done for a file whose first picture is a hidden key picture. One that
+begins with no key picture is copied as ever: ffmpeg's copy leaves out what
+comes before the first key picture. Refused, with the reason, are a file whose
+edit list also hides pictures after the ones it shows (an end or a middle cut
+off by the list alone), one that hides more pictures than fit before the
+second shown one, and a copy that comes out longer than the file
+(`setts` counting otherwise than meant: ffmpeg 8.1 changed how, and is told to
+count in the copy's time base). A cut MP4 whose pictures are decoded in their
+order is copied with its edit list, as before.
 
 **Master.** shaka writes the media and I-frame playlists; the master is
 written by `packager/hls.py`. It keeps shaka's CODECS (read from the
