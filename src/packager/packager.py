@@ -2758,7 +2758,7 @@ def _hidden_start(path: Path, probe: _Probe, zero: float) -> str:
     listed = _by_tool(what, path, _in_time(what, path, first))
     said = dict(part.split("=", 1) for part in listed.partition("\n")[0].split("|") if "=" in part)
     shown, decoded = _seconds(said.get("pts_time")), _seconds(said.get("dts_time"))
-    if not ({"D"} <= set(said.get("flags", "")) and shown is not None
+    if not ({"K", "D"} <= set(said.get("flags", "")) and shown is not None
             and decoded is not None and shown < zero and shown != decoded):
         return ""
     tick = Fraction(str(probe.video.get("time_base")))
@@ -2794,8 +2794,8 @@ def _squeeze(
             shown_from = min(shown_from, pts)
     if not hidden_until < shown_from < math.inf:
         raise PackageError(
-            "the source's edit list hides pictures among or after those it shows, which a "
-            "package would show: check or replace the original, or cut it at its start alone")
+            "the source's edit list leaves out pictures at its end or in its middle, which a "
+            "package would show: check or replace the original, or convert it")
 
     last = max(i for i, (_, _, hidden) in enumerate(head) if hidden)
     first_pts, first_dts, _ = head[0]
@@ -2811,11 +2811,11 @@ def _squeeze(
     # their decode times lie before the next picture's, which must be no later
     # than the first shown one is presented (as it is wherever decode times
     # follow the times presented at, and where there is such a picture).
-    resume = head[last + 1][1]
+    resume = head[last + 1][1] if last + 1 < len(head) else math.inf
     if count >= step * finer or resume > shown_from:
         raise PackageError(
-            "the pictures the source's edit list hides can't be passed on: check or replace the "
-            "original, or convert it")
+            "the pictures hidden before the source's start can't be packaged: check or replace "
+            "the original, or convert it")
     # Up to the last hidden picture the decode times are a tick apart, but a
     # shown one among them keeps its own.
     kept = "".join(f"-lte(N,{i})*{(head[i + 1][1] - head[i][1]) * finer - 1}"
