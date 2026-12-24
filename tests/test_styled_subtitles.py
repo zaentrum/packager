@@ -27,6 +27,7 @@ from pathlib import Path
 
 import fontmaker
 import pytest
+from gate import lost
 from test_library_real import Catalog, _cannot_validate, _catalogs_part, _has_x265, _validator
 
 from packager import libv2_records as rec
@@ -197,10 +198,13 @@ def test_a_styled_track_keeps_its_script_beside_its_webvtt_copy(packaged) -> Non
     # styled one names its script beside it.
     assert [(s["id"], s["path"], s["format"], s["language"], s.get("styled"))
             for s in package["subtitles"]] == [
-        ("sub0", "subs/0.vtt", "webvtt", "eng", {"path": "subs/0.ass", "format": "ass"}),
-        ("sub1", "subs/1.vtt", "webvtt", "eng", {"path": "subs/1.ass", "format": "ass"}),
+        ("sub0", "subs/0.vtt", "webvtt", "eng",
+         {"path": "subs/0.ass", "format": "ass", "cues": 2, "emptyCues": 0}),
+        ("sub1", "subs/1.vtt", "webvtt", "eng",
+         {"path": "subs/1.ass", "format": "ass", "cues": 1, "emptyCues": 0}),
         ("sub2", "subs/2.vtt", "webvtt", "ger", None),
-        ("sub3", "subs/3.vtt", "webvtt", "fre", {"path": "subs/3.ass", "format": "ass"}),
+        ("sub3", "subs/3.vtt", "webvtt", "fre",
+         {"path": "subs/3.ass", "format": "ass", "cues": 2, "emptyCues": 0}),
     ]
     subs = vdir / "subs"
     # The tracks' scripts as the tracks hold them — every style, every
@@ -262,7 +266,7 @@ def test_the_gate_holds_the_original_for_no_style_and_no_font(packaged) -> None:
         "styledSubtitles": True, "fonts": True}
     assert not {x["kind"] for x in package["fidelity"]["losses"]} & {
         "subtitle-styling", "attachments-dropped"}
-    gate = rec.deletion_gate([source["essence"]], package["essence"])
+    gate = lost(source["essence"], package["essence"])
     assert "styledSubtitles" not in gate and "fonts" not in gate, gate
     # Had it kept the Signs track as WebVTT alone, or left a font out, the
     # gate would hold the original for it.
@@ -271,9 +275,9 @@ def test_the_gate_holds_the_original_for_no_style_and_no_font(packaged) -> None:
     essence = lambda subs, fonts: rec.package_essence(  # noqa: E731
         {"renditions": package["renditions"], "subtitles": subs, "fonts": fonts},
         source["essence"], source["streams"])
-    assert [k for k in rec.deletion_gate([source["essence"]], essence(plain, package["fonts"]))
+    assert [k for k in lost(source["essence"], essence(plain, package["fonts"]))
             if k in ("styledSubtitles", "fonts")] == ["styledSubtitles"]
-    assert [k for k in rec.deletion_gate([source["essence"]],
+    assert [k for k in lost(source["essence"],
                                          essence(package["subtitles"], package["fonts"][:3]))
             if k in ("styledSubtitles", "fonts")] == ["fonts"]
 

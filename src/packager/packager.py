@@ -84,7 +84,7 @@ from typing import Any, TypeVar
 
 import structlog
 
-from . import cutoff, fragments, hdr10, hls, regions
+from . import cutoff, fragments, hdr10, hls, measured, regions
 from . import libv2_records as rec
 from .fonts import font_format, font_names
 from .machine import STORAGE_WORDS, NotReady, make_below, make_folder, run_tool, storage_fails
@@ -816,7 +816,9 @@ class Built:
     remuxed, by the list's names. lacks: what else the title has and the
     package lacks, by the step details' names (LACKS). losses: what of the
     original the package lacks that no comparison of essences shows, as
-    package.json's fidelity.losses lists it."""
+    package.json's fidelity.losses lists it. scan: what the transcoder found
+    of the original's fields and did about them, its contract's `scan` as it
+    says it, None for a handoff without one."""
     manifest: dict[str, Any]
     probe: _Probe
     from_files: dict[str, _SubtitleFile]
@@ -824,6 +826,7 @@ class Built:
     missing: tuple[str, ...] = ()
     lacks: dict[str, list[str]] = field(default_factory=dict)
     losses: tuple[dict[str, Any], ...] = ()
+    scan: Any = None
 
 
 def build_package(
@@ -1040,6 +1043,9 @@ def build_package(
             ) else None,
         },
     }
+    # What the files just written hold, as the deletion gate asks it of a
+    # package's record; what can't be told is left out.
+    measured.measure(manifest, stage)
     if item_type == "episode":
         # Episodes need their own coordinates + the parent series
         # title so the package self-describes as "Ghosts S01E03
@@ -1071,7 +1077,7 @@ def build_package(
         "subs_missing": [f.path.name for f in sub_files if f.gone],
     }
     return Built(manifest, probe, from_files, stereo, tuple(missing), lacking(found),
-                 tuple(loss for _name, loss in unread))
+                 tuple(loss for _name, loss in unread), inputs.contract.get("scan"))
 
 
 def _open_staging(out_root: Path, grace_seconds: float) -> Path:

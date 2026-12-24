@@ -249,10 +249,17 @@ def package_record(
     folder each subtitle made from a file next to the original was made
     from. Its role is what it is as it is written: `derived` beside the
     original its version folder keeps (beside_original), else
-    `canonical`, the only copy. What the record logic normalised (a forced
-    subtitle is never the default) is logged."""
+    `canonical`, the only copy. A version's says which source it was made of
+    (sourceIds), and what the transcoder found of its fields and did about
+    them (scan), as the handoff said it. What the record logic normalised (a
+    forced subtitle is never the default) is logged."""
+    manifest = for_record(built, probe, now)
+    if built.scan is not None:
+        manifest["scan"] = built.scan
+    if source.get("sourceId"):                       # an extra has no source record
+        manifest["sourceIds"] = [source["sourceId"]]
     doc, notes = rec.package_record(
-        package_id, for_record(built, probe, now), listed, source=source,
+        package_id, manifest, listed, source=source,
         role="derived" if beside_original else "canonical",
         created_at=now, peak_bandwidth_bps=peak_bandwidth_bps, sidecars=sidecars)
     for note in notes:

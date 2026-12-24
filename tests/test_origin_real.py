@@ -111,7 +111,8 @@ def test_a_package_made_as_is_starts_its_video_at_0(tmp_path: Path, monkeypatch,
         # Its cues at their times after the first frame, and its script's.
         assert [(n, round(t, 3), text) for n, t, text in _mapped_cues(root / "hls" / "s0")] == [
             (1, 2.0, "At two"), (2, 7.5, "At seven and a half")]
-        assert manifest["subtitles"][0]["styled"] == {"path": "subs/0.ass", "format": "ass"}
+        assert manifest["subtitles"][0]["styled"] == {
+            "path": "subs/0.ass", "format": "ass", "cues": 2, "emptyCues": 0}
         assert _dialogue_times(root / "subs" / "0.ass") == [
             ("0:00:02.00", "0:00:03.00"), ("0:00:07.50", "0:00:08.50")]
 
