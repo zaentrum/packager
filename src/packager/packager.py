@@ -5677,13 +5677,19 @@ def _check_against_original(
     # By what each holds, not by its playlist's sum, which may say less.
     lower = [n for n in rungs if end_of(n) < end_of(top.rung.id) - _may_lack(best)]
     summed = [n for n in rungs if got[n] < best - _may_lack(best)]
+    # All qualities of a title end together: a v0 that was made as a file of
+    # its own ends where the longest does.
+    longest = max((end_of(n) for n in rungs), default=0.0)
+    behind = own and bool(rungs) and end_of(top.rung.id) < longest - _may_lack(longest)
     probe = None
-    if own or lower or summed:
+    if own or lower or summed or behind:
         try:
             probe = timed("the original can't be probed", lambda: _ffprobe(original))
         except _ToolFailed as e:
             unchecked(str(e)[:300], v0=round(best, 3))
     if probe is None:
+        if behind:
+            refuse(top.rung.id, f"{longest:.1f} s")
         for name in rungs:                      # nothing shows that it is the file
             if name in lower:
                 refuse(name, f"{end_of(top.rung.id):.1f} s")
@@ -5748,7 +5754,12 @@ def _check_against_original(
         said = _own_seconds(stream) or whole
         if said is not None and not recording:
             before = max(0.0, zero - (_seconds(stream.get("start_time")) or 0.0))
-            if got[name] >= said - before - _may_lack(said):
+            # An MP4 says of pictures held for long less than they are shown:
+            # one whose file goes on after the rendition's end is listed.
+            understated = (kind == "v" and probe.container.startswith("mov")
+                           and whole is not None
+                           and got[name] < whole - before - _may_lack(whole))
+            if got[name] >= said - before - _may_lack(said) and not understated:
                 return
         want = reaches().get(stream["index"])
         if (why := _stops_short(probe, stream, "picture" if kind == "v" else "sound",
@@ -5773,6 +5784,8 @@ def _check_against_original(
         else:
             for m in audio:
                 against_original(m["id"], probe.audio[m["idx"]], "a")
+    if behind and not any(entry.startswith(f"{top.rung.id}:") for entry, _ in lost):
+        hold(top.rung.id, probe.video["index"], "v", longest)
     for name in lower:
         hold(name, probe.video["index"], "v", end_of(top.rung.id))
     return lost

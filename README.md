@@ -457,6 +457,11 @@ its own. A rendition ends where its playlist says, or with its latest packet
 where that is later (one that starts late adds up to less than where it
 ends). A stream of the original that stops before the end it states fails here
 too, with `check or replace the original`: another encode would give the same.
+An MP4 original whose file goes on after v0 ends is listed even where v0 is as
+long as the MP4 says its pictures are, as it says less than they are shown where
+one is held for long. And all qualities of a title end together: a v0 in a file
+of its own that ends before a lower rung is held against the original like a
+short lower rung.
 
 An MPEG stream is counted in parts, in the order of the file. Where its clock
 starts over (a time to decode at falls back by more than 1 s, as where
