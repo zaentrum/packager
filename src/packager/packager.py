@@ -5248,6 +5248,8 @@ _CLOSED_SECONDS = 10.0
 # A fall this long in an MPEG stream's decode times is a new clock, short as it
 # may be: what a joint or a rough clock shifts stays under it.
 _FALLEN_SECONDS = 1.0
+# How far apart picture and sound of one moment may lie in such a stream.
+_BESIDE_SECONDS = 2.0
 # How long one read of an original for what comes after a rendition may take.
 _DECODE_SECONDS = 3600
 
@@ -5310,7 +5312,7 @@ def _source_packets(
             listing.truncate()
             done = run_tool(
                 ["ffprobe", "-v", "error", "-show_entries",
-                 "packet=stream_index,pts_time,dts_time,duration_time,flags", "-of",
+                 "packet=stream_index,pts_time,dts_time,duration_time,flags,codec_type", "-of",
                  "compact=p=0", str(path)], reads=(path,), stdout=listing,
                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                 check=True, stdin=subprocess.DEVNULL, timeout=3600)
@@ -5500,7 +5502,8 @@ def _check_whole(original: Path, files: list[Path], remedy: str) -> None:
 
 
 def _reach(
-    lines: Iterable[str], zero: float, *, recording: bool = False, listed: _Listed | None = None,
+    lines: Iterable[str], zero: float, *, recording: bool = False, encoded: bool = False,
+    listed: _Listed | None = None,
 ) -> dict[int, float]:
     """Where each stream of a file ends, in seconds of its package, by stream
     index, of ffprobe's listing: the start of its latest packet, counted from
@@ -5513,13 +5516,23 @@ def _reach(
     _CLOSED_SECONDS (ffmpeg closes that gap). The first counts from `zero`,
     every other by its own length.
 
+    Where the clock was moved on before a picture was coded, the last picture
+    decoded in the old clock is shown in the new one: by its time it would
+    make the old part as long as the jump. Where what is held to the file was
+    `encoded` anew from it, that time doesn't count if a sound's clock jumps on
+    by as much at the same place. With no sound that says so, the jump may be a
+    hole in the picture, and it counts. A copy keeps the time, and is held to
+    it.
+
     A stream counts from its first key packet; a packet marked to be discarded
     or as corrupt doesn't count. `listed` is told where each stream starts and
     ends, between which times the file's packets lie, and what the listing says
     of a damaged file (_source_packets)."""
-    parts: dict[int, list[list[float]]] = {}    # [earliest start, latest]
+    parts: dict[int, list[list[float]]] = {}    # [earliest start, latest, latest of one clock]
     clock: dict[int, float] = {}                # the decode time before
     keyed: set[int] = set()
+    heard: list[tuple[float, float]] = []       # where a sound's clock jumped on, by how much
+    ahead: list[tuple[list[float], float, float]] = []  # a part, such a picture's two times apart
     for line in lines:
         said = dict(part.split("=", 1) for part in line.strip().split("|") if "=" in part)
         if listed is not None and "damaged" in said:
@@ -5541,22 +5554,34 @@ def _reach(
         if index not in keyed or "D" in flags or "C" in flags:
             continue                            # a decode need not keep it
         spans = parts.setdefault(index, [])
-        new = not spans
+        new, at = not spans, start
         if recording:
             # Decode times only rise in one clock; a picture's own do not.
             at = start if decoded is None else decoded
-            new = new or not -_FALLEN_SECONDS <= at - clock[index] <= _CLOSED_SECONDS
+            step = 0.0 if new else at - clock[index]
+            new = new or not -_FALLEN_SECONDS <= step <= _CLOSED_SECONDS
+            if step > _CLOSED_SECONDS and said.get("codec_type") == "audio":
+                heard.append((clock[index], step))
             clock[index] = at
         if new:
-            spans.append([start, start])
+            spans.append([start, start, start])
+        span = spans[-1]
+        span[0], span[1] = min(span[0], start), max(span[1], start)
+        if encoded and recording and start - at > _CLOSED_SECONDS:
+            ahead.append((span, at, start - at))
         else:
-            spans[-1] = [min(spans[-1][0], start), max(spans[-1][1], start)]
+            span[2] = max(span[2], start)
+
+    for span, at, jump in ahead:
+        if any(abs(step - jump) <= _FALLEN_SECONDS and abs(before - at) <= _BESIDE_SECONDS
+               for before, step in heard):
+            span[1] = span[2]
 
     def length(spans: list[list[float]]) -> float:
-        (first, last), *later = spans
+        (first, last, _), *later = spans
         # What leads the first part is no gap ffmpeg closes.
         led = last - zero if last > zero else last - first if recording else 0.0
-        return led + sum(b - a for a, b in later)
+        return led + sum(b - a for a, b, _ in later)
 
     if listed is not None:
         listed.starts = {index: spans[0][0] for index, spans in parts.items()}
@@ -5710,8 +5735,8 @@ def _check_against_original(
     @cache
     def reaches() -> dict[int, float]:
         try:
-            return _source_packets(original, zero,
-                                   partial(_reach, recording=recording, listed=listing))
+            return _source_packets(original, zero, partial(
+                _reach, recording=recording, encoded=True, listed=listing))
         except _ToolFailed as e:
             unchecked(str(e)[:300])             # the decode alone tells
             return {}

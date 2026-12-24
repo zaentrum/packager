@@ -469,6 +469,14 @@ recordings are joined to one file) a new part begins and its length is added:
 all of each part is encoded. A gap of more than 10 s counts for nothing, as
 ffmpeg closes it.
 
+Where the clock was moved on before a picture was coded, the last picture
+decoded in the old clock has the new one's time to be shown at, and by that
+time the old part would be as long as the jump. Against what was encoded anew
+from the file it isn't taken for that long, where a sound's clock jumps on by
+as much (to 1 s) at the same place (to 2 s): the clock moved for both. With no
+such sound the jump may be a hole in the picture, and counts. A copy keeps that
+picture where it is shown, and is held to it.
+
 A rendition that ends before that is not refused yet: the original is decoded
 from where it ends, until one picture, or some sound, comes out (a recording
 from its start, as the transcoder reads it).

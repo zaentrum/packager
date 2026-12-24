@@ -129,7 +129,7 @@ def test_the_listing_asks_for_both_times(tmp_path: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(subprocess, "run", run)
     pk._source_packets(tmp_path / "film.avi", 0.0, pk._reach)
-    assert "packet=stream_index,pts_time,dts_time,duration_time,flags" in asked
+    assert "packet=stream_index,pts_time,dts_time,duration_time,flags,codec_type" in asked
 
 
 # ------------------------------------------------- the two reads of a tail
