@@ -163,6 +163,21 @@ def test_an_edit_list_that_hides_pictures_of_a_cut_copy_tells_nothing(tmp_path: 
         measured.picture(r)
 
 
+def test_segments_are_read_with_a_small_buffer(tmp_path: Path, monkeypatch) -> None:
+    # Unless told, Python takes the file system's block size: a MiB of a share's.
+    r = rendition(tmp_path / "v0", init(1000), segment(0, GROUP), segment(160, GROUP))
+    real, taken = Path.open, []
+
+    def opened(path: Path, mode: str = "r", buffering: int = -1, *a, **kw):
+        if path.suffix == ".m4s":
+            taken.append(buffering)
+        return real(path, mode, buffering, *a, **kw)
+
+    monkeypatch.setattr(Path, "open", opened)
+    assert measured.picture(r)["pictures"] == 8
+    assert len(taken) == 2 and all(0 < b <= 8192 for b in taken)
+
+
 def test_an_edit_that_hides_by_one_length_and_not_by_the_other(tmp_path: Path) -> None:
     # Decoded 40 ms apart and shown 400 apart: whether the first one is hidden isn't told.
     uneven = [(40, 0), (40, 360), (40, 720)]

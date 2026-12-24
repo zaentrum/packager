@@ -46,6 +46,9 @@ COPY, ENCODE = "copy", "encode"
 _AAC_IDENT = re.compile(rb"Lavc[0-9]+\.[0-9]+\.[0-9]+")
 # A second of the packager's copy of a cut MP4 has at least this many ticks.
 _CUT_CLOCK = 90000
+# Of a segment only the boxes' heads and a fragment's list are read, with this
+# buffer: one as large as a file system's blocks may read nearly all of it.
+_BUFFER = 4096
 # What is not white space and shows nothing by itself: control characters and
 # those Unicode names Default_Ignorable_Code_Point, such as a zero-width space,
 # a direction mark or a soft hyphen.
@@ -327,7 +330,7 @@ def _held(folder: Path, read: Read) -> _Shown:
     first, decoded = b"", None
     for n, path in enumerate(segments):
         held = len(samples)
-        with path.open("rb") as f:
+        with path.open("rb", buffering=_BUFFER) as f:
             for base, listed, data in _segment(f, track):
                 if decoded is not None and base < decoded:
                     raise Unreadable(f"{path.name} begins before the one before it ends")
