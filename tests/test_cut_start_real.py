@@ -350,14 +350,41 @@ def test_only_a_hidden_key_picture_first_in_an_mp4_is_taken(
     said = f"pts_time=-1.000000|dts_time=-1.080000|flags={flags}\n"
     monkeypatch.setattr(pk, "run_tool", lambda cmd, **_: asked.append(cmd)
                         or subprocess.CompletedProcess(cmd, 0, said, ""))
-    monkeypatch.setattr(pk, "_source_packets", lambda *_: "setts=pts=PTS")
-    monkeypatch.setattr(pk, "_setts_prescales", lambda: False)
+    given = []
+    monkeypatch.setattr(pk, "_source_packets", lambda _path, _zero, read: given.append(read)
+                        or "setts=pts=PTS")
+    monkeypatch.setattr(pk, "_setts_prescales", lambda: True)
     probe = pk._Probe(container=container, duration_ms=7000,
                       video={"index": 0, "time_base": "1/12800"}, audio=[], subtitles=[],
                       video_index=0)
 
     assert bool(pk._hidden_start(tmp_path / "source", probe, 0.0)) is taken
     assert bool(asked) is read
+    assert [g.keywords["prescale"] for g in given] == [True] * taken
+
+
+@pytest.mark.parametrize(("own", "whole", "states"), [
+    ("5.0", 7000, "5.0"), ("0.000000", 5000, "5.0"), (None, 5000, "5.0"),
+    ("7.0", 5000, None), ("0.000000", 7000, None), ("0.000000", 0, None), (None, 0, None),
+])
+def test_a_package_is_held_to_the_length_its_file_states(
+    own: str | None, whole: int, states: str | None, tmp_path: Path,
+) -> None:
+    """A length of 0 says nothing: the file's counts then, or none."""
+    playlist = tmp_path / "v0" / "playlist.m3u8"
+    playlist.parent.mkdir()
+    playlist.write_text("#EXTM3U\n#EXTINF:7.0,\nseg-00001.m4s\n#EXT-X-ENDLIST\n")
+    (playlist.parent / "seg-00001.m4s").write_bytes(b"x")
+    probe = pk._Probe(container="mov,mp4,m4a,3gp,3g2,mj2", duration_ms=whole,
+                      video={"index": 0, "duration": own}, audio=[], subtitles=[],
+                      video_index=0)
+
+    if states is None:
+        pk._check_not_longer(playlist, probe, 0.0)
+        return
+    with pytest.raises(pk.PackageError,
+                       match=rf"v0 holds 7\.0 s, the file states {states} s: check"):
+        pk._check_not_longer(playlist, probe, 0.0)
 
 
 def _mid_group(tmp_path: Path) -> Path:
@@ -462,8 +489,8 @@ def test_a_copy_longer_than_its_source_is_not_done(
     src = _whole(tmp_path / "whole.mp4")
     monkeypatch.setattr(pk, "_hidden_start",
                         lambda *_: "setts=pts=PTS*8:dts=DTS*8:duration=DURATION*8")
-    with pytest.raises(pk.PackageError, match=r"longer than its source: v0 holds 9\d\.\d s of "
-                                              r"12\.0 s: check or replace the original"):
+    with pytest.raises(pk.PackageError, match=r"longer than its source: v0 holds 9\d\.\d s, "
+                                              r"the file states 12\.0 s: check or replace"):
         _package(tmp_path, monkeypatch, src, None)
     assert not list((tmp_path / "packages").rglob(".complete"))
 

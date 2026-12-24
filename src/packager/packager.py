@@ -5706,16 +5706,16 @@ def _check_not_longer(playlist: Path, probe: _Probe, zero: float) -> None:
     """A copy whose times were written again (_squeeze) is not done where it
     is longer than its source: a filter that counts them otherwise than meant
     stretches it, every tool ends well, and _check_lengths sees only a package
-    that is short. PackageError."""
-    said = _said_seconds(probe, probe.video)
-    if said is None:
+    that is short. A length of 0 says nothing. PackageError."""
+    said = _own_seconds(probe.video) or probe.duration_ms / 1000
+    if not said:
         return
     expected = said - max(0.0, zero - (_seconds(probe.video.get("start_time")) or 0.0))
     got = hls.playlist_stats(playlist).duration
     if got > expected + _may_lack(said):
         raise PackageError(
-            f"the package is longer than its source: {playlist.parent.name} holds {got:.1f} s of "
-            f"{expected:.1f} s: check or replace the original, or convert it")
+            f"the package is longer than its source: {playlist.parent.name} holds {got:.1f} s, "
+            f"the file states {expected:.1f} s: check or replace the original, or convert it")
 
 
 def _check_whole(original: Path, files: list[Path], remedy: str) -> None:

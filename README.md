@@ -653,7 +653,7 @@ The hidden pictures are in the package, so some can still be seen:
 | first entry of the I-frame playlist (trick play) | the key picture the cut falls behind |
 | paused at 0, not yet playing, and a seek to 0 | the same |
 | 0 to the hidden pictures' ticks (under 1 ms for 90 of them) | the hidden ones |
-| autoplay in Chrome, long hidden group | one of them, for a moment |
+| autoplay in Chrome | one of them, for a moment |
 
 This is done for a file whose first picture is a hidden key picture. One that
 begins with no key picture is copied as ever: ffmpeg's copy leaves out what
