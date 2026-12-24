@@ -281,15 +281,91 @@ def test_a_run_stopped_anywhere_is_finished_by_the_next(
 def test_a_record_of_another_writer_is_not_finished(tmp_path: Path, monkeypatch) -> None:
     folder = _version(tmp_path)
     real = fin._put
-    monkeypatch.setattr(fin, "_put", lambda p, d: (_ for _ in ()).throw(Stopped)
-                        if p.name == ".complete" and p.parent == folder else real(p, d))
+    monkeypatch.setattr(fin, "_put", lambda p, d, **kw: (_ for _ in ()).throw(Stopped)
+                        if p.name == ".complete" and p.parent == folder else real(p, d, **kw))
     with pytest.raises(Stopped):
         fin.main([str(tmp_path), "--apply"])
     monkeypatch.undo()
-    (folder / "package.json").write_text("{}")
-    before = _tree(folder)
+    ours, named = (folder / "package.json").read_bytes(), (folder / ".complete").read_bytes()
+    # Another package.json; and ours, with a .complete that names a third one.
+    for package, complete in ((b"{}", named), (ours, b"sha256:" + b"1" * 64 + b"\n")):
+        (folder / "package.json").write_bytes(package)
+        (folder / ".complete").write_bytes(complete)
+        before = _tree(folder)
+        assert fin.main([str(tmp_path), "--apply"]) == 1
+        assert _tree(folder) == before
+
+
+def test_a_run_stopped_while_it_wrote_its_journal(tmp_path: Path) -> None:
+    folder = _version(tmp_path)
+    journal = tmp_path / fin.JOURNAL / "numbers.jsonl"
+    journal.parent.mkdir(parents=True)
+    journal.write_text('{"after": "sha256:12')
+    assert fin.main([str(tmp_path), "--apply"]) == 0
+    assert _numbers(_record(folder)) == GIVEN
+    cut, *lines = journal.read_text().splitlines()
+    assert cut == '{"after": "sha256:12'
+    assert [json.loads(x)["op"] for x in lines] == ["write", "written"]
+
+
+def _other_writes(folder: Path, name: str, at: int, monkeypatch) -> bytes:
+    """Another writer's `name`, put there while this run writes its file `at`
+    (0: package.json, 1: .complete) to the disk, right before its rename."""
+    other = b"{}\n" if name == "package.json" else b"sha256:" + b"1" * 64 + b"\n"
+    real, written = os.fsync, []
+
+    def sync(fd: int) -> None:
+        real(fd)
+        new = folder / ("package.json.tmp", ".complete.tmp")[at]
+        if new.exists() and not written:
+            written.append((folder / name).write_bytes(other))
+
+    monkeypatch.setattr(fin.os, "fsync", sync)
+    return other
+
+
+@pytest.mark.parametrize("at", [0, 1])
+@pytest.mark.parametrize("name", ["package.json", ".complete"])
+def test_a_file_another_writes_right_before_the_rename_stays(
+    tmp_path: Path, monkeypatch, capsys, name: str, at: int,
+) -> None:
+    folder = _version(tmp_path)
+    files = set(_tree(folder))
+    other = _other_writes(folder, name, at, monkeypatch)
     assert fin.main([str(tmp_path), "--apply"]) == 1
+    assert "written again meanwhile" in capsys.readouterr().out
+    assert (folder / name).read_bytes() == other
+    assert set(_tree(folder)) == files, "nothing of the run is left"
+    assert ("startMs" in (folder / "package.json").read_text()) == (
+        at == 1 and name == ".complete")
+
+
+def test_a_package_another_is_about_to_write_again_stays(tmp_path: Path, monkeypatch) -> None:
+    # Its .complete is taken away first.
+    folder = _version(tmp_path)
+    before, real = _tree(folder), fin._put
+
+    def put(path: Path, data: bytes, **kw) -> None:
+        if path.parent == folder:
+            (folder / ".complete").unlink(missing_ok=True)
+        real(path, data, **kw)
+
+    monkeypatch.setattr(fin, "_put", put)
+    assert fin.main([str(tmp_path), "--apply"]) == 1
+    del before[".complete"]
     assert _tree(folder) == before
+
+
+def test_a_file_another_writes_while_a_run_is_finished_stays(tmp_path: Path, monkeypatch) -> None:
+    folder = _version(tmp_path)
+    old = (folder / ".complete").read_bytes()
+    assert fin.main([str(tmp_path), "--apply"]) == 0
+    journal = tmp_path / fin.JOURNAL / "numbers.jsonl"
+    journal.write_text(journal.read_text().splitlines()[0] + "\n")
+    (folder / ".complete").write_bytes(old)               # stopped between the two renames
+    other = _other_writes(folder, ".complete", 1, monkeypatch)
+    assert fin.main([str(tmp_path), "--apply"]) == 1
+    assert (folder / ".complete").read_bytes() == other
 
 
 def test_a_second_run_at_the_same_time_writes_nothing(tmp_path: Path) -> None:

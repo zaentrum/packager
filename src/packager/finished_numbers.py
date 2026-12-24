@@ -176,14 +176,30 @@ def _kept(folder: Path) -> list[str]:
     return [n for n in names if n in listed]
 
 
-def _put(path: Path, data: bytes) -> None:
-    """`data` at `path`, in one step, on the disk before it is there."""
+def _put(path: Path, data: bytes, over: tuple[str, str] | None = None) -> None:
+    """`data` at `path`, in one step, on the disk before it is there. `over`:
+    only where the folder's package.json has this hash and its .complete names
+    that one still, looked at right before the step; else Conflict, and
+    another writer's record stays."""
     new = path.with_name(path.name + ".tmp")
     with new.open("wb") as f:
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
+    if over is not None and _stands(path.parent) != over:
+        new.unlink()
+        raise Conflict("its record was written again meanwhile")
     os.replace(new, path)
+
+
+def _stands(folder: Path) -> tuple[str, str]:
+    """The hash of a folder's package.json, and the one its .complete names;
+    "" twice where one of them is gone."""
+    try:
+        return (rec.sha_bytes((folder / PACKAGE).read_bytes()),
+                (folder / COMPLETE).read_text().strip())
+    except FileNotFoundError:
+        return "", ""
 
 
 class Journal:
@@ -242,19 +258,18 @@ class Journal:
             last[str(e.get("dir"))] = e
         finished = []
         for rel, e in last.items():
-            folder = self.root / rel
-            if e.get("op") != "write" or not (folder / PACKAGE).is_file():
+            if e.get("op") != "write":
                 continue
-            body = (folder / PACKAGE).read_bytes()
-            if rec.sha_bytes(body) != e.get("after") or not (folder / COMPLETE).is_file():
-                continue
-            named = (folder / COMPLETE).read_text().strip()
-            if named == e.get("before"):
-                _put(folder / COMPLETE, rec.complete(body))
+            folder, was, now = self.root / rel, str(e.get("before")), str(e.get("after"))
+            if _stands(folder) == (now, was):
+                try:
+                    _put(folder / COMPLETE, (now + "\n").encode(), over=(now, was))
+                except Conflict:
+                    continue
                 finished.append(rel)
-            elif named != e.get("after"):
+            elif _stands(folder) != (now, now):
                 continue
-            self.add(op="written", dir=rel, after=str(e["after"]))
+            self.add(op="written", dir=rel, after=now)
         return finished
 
 
@@ -266,11 +281,8 @@ def write(journal: Journal, folder: Path, before: bytes, after: bytes) -> None:
     journal.keep(rel, PACKAGE, was)
     journal.keep(rel, COMPLETE, was)
     journal.add(op="write", dir=rel, before=was, after=now)
-    if ((folder / PACKAGE).read_bytes() != before
-            or (folder / COMPLETE).read_text().strip() != was):
-        raise Conflict("its record was written again meanwhile")
-    _put(folder / PACKAGE, after)
-    _put(folder / COMPLETE, rec.complete(after))
+    _put(folder / PACKAGE, after, over=(was, was))
+    _put(folder / COMPLETE, rec.complete(after), over=(now, was))
     journal.add(op="written", dir=rel, after=now)
 
 
