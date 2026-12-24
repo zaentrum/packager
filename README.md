@@ -1065,7 +1065,9 @@ was asked for. The schemas repository's `library/v2` README defines each number:
   picture, whose time `startMs` is. Where only a part of that holds, neither
   number is told.
 - `subtitles[].cues` and `.emptyCues`, and those of its `styled` script: how
-  many lines the file has and how many of them show nothing. Pictures (PGS,
+  many lines the file has and how many of them show nothing: neither a letter
+  nor a sign is left without tags, white space and characters that show nothing
+  by themselves, such as a zero-width space or a direction mark. Pictures (PGS,
   VobSub) have `cues` alone.
 - `renditions.*[].durationMs`: how long the rendition's playlist says it is.
 

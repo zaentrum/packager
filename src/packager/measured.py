@@ -46,6 +46,13 @@ COPY, ENCODE = "copy", "encode"
 _AAC_IDENT = re.compile(rb"Lavc[0-9]+\.[0-9]+\.[0-9]+")
 # A second of the packager's copy of a cut MP4 has at least this many ticks.
 _CUT_CLOCK = 90000
+# What is not white space and shows nothing by itself: control characters and
+# those Unicode names Default_Ignorable_Code_Point, such as a zero-width space,
+# a direction mark or a soft hyphen.
+_SHOWS_NOTHING = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
+    "\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]")
 # No init section or movie fragment of a package is larger; one that says so
 # is damaged.
 _MOST_BYTES = 64 << 20
@@ -496,8 +503,8 @@ def webvtt(data: bytes) -> tuple[int, int]:
 
 def _something(text: str) -> bool:
     """Whether a text has a letter or a sign: anything but white space, a
-    no-break space too."""
-    return bool(text.strip())
+    no-break space too, and characters that show nothing (_SHOWS_NOTHING)."""
+    return bool(_SHOWS_NOTHING.sub("", text).strip())
 
 
 def script(data: bytes) -> tuple[int, int]:

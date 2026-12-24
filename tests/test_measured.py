@@ -264,6 +264,9 @@ VTT = ("WEBVTT\n\nNOTE a remark\nof two lines\n\nSTYLE\n::cue { color: red }\n\n
 @pytest.mark.parametrize(("text", "found"), [
     (VTT, (2, 0)),
     (VTT + "00:05.000 --> 00:06.000\n\n00:07.000 --> 00:08.000\n<b> &nbsp;\n</b>\u00a0\n", (4, 2)),
+    # Characters that show nothing by themselves; beside a letter they change nothing.
+    ("WEBVTT\n\n00:01.000 --> 00:02.000\n\u200b\n\n00:03.000 --> 00:04.000\n&lrm;<i>\u202b</i>\n\n"
+     "00:05.000 --> 00:06.000\n\u200fOne\n\n00:07.000 --> 00:08.000\n\u266a\n", (4, 2)),
     # A line break before the text ends the cue: a player shows nothing of it.
     ("WEBVTT\n\n00:01.000 --> 00:02.000\n\nOne\n\n00:03.000 --> 00:04.000\nTwo\n", (2, 1)),
     (VTT.replace("\n", "\r\n"), (2, 0)), (VTT.replace("\n", "\r"), (2, 0)),
@@ -296,6 +299,7 @@ ASS = ("[Script Info]\nTitle: Dialogue: none\n\n[V4+ Styles]\nFormat: Name, Font
     ("", (1, 0)),
     ("Dialogue: 0,0:00:03.00,0:00:04.00,Default,\n", (2, 1)),
     ("Dialogue: 0,0:00:03.00,0:00:04.00,Default,{\\an8}\\N\\h \\n\u00a0\r\n", (2, 1)),
+    ("Dialogue: 0,0:00:03.00,0:00:04.00,Default,{\\an8}\u200e\\N\u2060\n", (2, 1)),
     ("Dialogue: 0,0:00:03.00,0:00:04.00,Default,{\\p1}m 0 0 l 1 1\n", (2, 0)),
     ("\n[Fonts]\nfontname: a.ttf\n", (1, 0)),
 ])
