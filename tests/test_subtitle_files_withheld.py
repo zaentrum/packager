@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 from test_catalog_away import COMPLETE, NEXT_VERSION, Catalog, Rig, _encode_again, rigs
-from test_library_flow import VERSION, Binaries, Share
+from test_library_flow import VERSION, Binaries, Share, _handoff
 from test_library_modes import _taken_in
 
 from packager import worker
@@ -110,6 +110,7 @@ def test_an_add_is_not_built_without_the_subtitle_files(
     share, binaries = Share(tmp_path, monkeypatch), Binaries(monkeypatch)
     add = _taken_in(share)
     assert add["subtitleFiles"] and add["library"]["build"]["mode"] == "add"
+    _handoff(Path(add["library"]["inboxDir"]))
     record = {k: v for k, v in add.items() if k != "subtitleFiles"}
     record["subtitleFilesWithheld"] = True
     writes: list[str] = []
