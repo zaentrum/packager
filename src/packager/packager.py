@@ -1662,8 +1662,14 @@ def _check_left_out(
     original's sound v0 lacks: the package would lose sound unsaid, or give
     one track another's language. It may name sound streams of the original
     alone, and v0's tracks have to be the others, in their order, by codec
-    and, where both files tell it, by channels (the transcoder copies each).
-    A package without sound is one whose handoff names them all."""
+    (the transcoder copies each). A package without sound is one whose
+    handoff names them all.
+
+    A track of another channel count than the one it stands for is refused
+    where that count is one a named track of its codec has: the handoff may
+    name the wrong one. A count that differs alone refuses nothing: ffprobe
+    tells a cut file's count of the start it hides, and v0 carries the sound
+    from the film's start on, which may have another layout."""
     if original is None:
         raise PackageError("the handoff leaves sound out (soundLeftOut), and v0 is no encode of "
                            f"an original that is there: {remedy}")
@@ -1675,8 +1681,11 @@ def _check_left_out(
     if kept and not packaged.audio:
         had = ", ".join(_heard(_track_language(s)) for s in original.audio)
         raise PackageError(f"the package has no sound and its source has ({had}): {remedy}")
+    named = {(s.get("codec_name"), s.get("channels")) for s in original.audio
+             if s.get("index") in left_out and s.get("channels")}
     if ([s.get("codec_name") for s in packaged.audio] != [s.get("codec_name") for s in kept]
-            or any(a.get("channels") and b.get("channels") and a["channels"] != b["channels"]
+            or any(b.get("channels") and a.get("channels") != b["channels"]
+                   and (a.get("codec_name"), a.get("channels")) in named
                    for a, b in zip(packaged.audio, kept, strict=True))):
         raise PackageError("v0's sound tracks are not the original's without those the handoff "
                            f"leaves out ({len(packaged.audio)} against {len(kept)}): {remedy}")

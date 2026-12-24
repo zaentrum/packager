@@ -122,14 +122,22 @@ def test_v0_s_sound_has_to_be_the_others(v0: tuple, left_out: tuple) -> None:
         _check(_v0(*v0), original, *left_out)
 
 
-@pytest.mark.parametrize(("carried", "kept", "refused"), [
-    (2, 6, True), (6, 2, True), (6, 6, False),
-    (None, 6, False), (2, None, False), (2, 0, False),          # a count not told
-], ids=["fewer", "more", "as many", "v0 says none", "the original says none", "a count of 0"])
-def test_a_channel_count_both_tell_has_to_match(
-        carried: int | None, kept: int | None, refused: bool) -> None:
-    original, v0 = _sounds("aac", "aac"), _v0("aac")
-    original.audio[1]["channels"], v0.audio[0]["channels"] = kept, carried
+@pytest.mark.parametrize(("carried", "kept", "named", "codec", "refused"), [
+    (2, 6, 2, "aac", True),       # the count of the named track, not of the kept
+    (6, 2, 6, "aac", True),
+    (6, 6, 6, "aac", False),
+    (6, 2, 2, "aac", False),      # another layout than the cut file's start
+    (6, 2, 6, "ac3", False),      # the named track with that count is no AAC
+    (None, 6, 2, "aac", False), (2, None, 2, "aac", False), (2, 0, 2, "aac", False),
+    (6, 2, None, "aac", False),
+], ids=["fewer", "more", "alike", "no named track has it", "of another codec",
+        "v0 says none", "the original says none", "a count of 0", "the named says none"])
+def test_another_channel_count_that_is_a_named_track_s_is_refused(
+        carried: int | None, kept: int | None, named: int | None, codec: str,
+        refused: bool) -> None:
+    original, v0 = _sounds(codec, "aac"), _v0("aac")
+    original.audio[0]["channels"], original.audio[1]["channels"] = named, kept
+    v0.audio[0]["channels"] = carried
     if not refused:
         _check(v0, original, 1)
         return

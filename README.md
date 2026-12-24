@@ -309,8 +309,12 @@ A package without sound is made only where the handoff names every sound track
 of the original. The step fails, with `re-encode it`, where `soundLeftOut` is
 not a list of whole numbers or names a stream that is no sound track of the
 original, and where v0's sound tracks are not as many as the others or differ
-from them, taken in their order, in codec or, where both files tell it, in
-channel count. Tracks alike in both are not told apart.
+from them in codec, taken in their order. It fails too where a track of v0 has
+another channel count than the one it stands for, and that count is one a named
+track of its codec has. A count that differs alone does not fail it: ffprobe
+tells a cut file's count of the start it hides, whose sound may have another
+layout than what v0 carries. Tracks alike in codec and channel count are not
+told apart.
 
 **Made from the title's file.** `renditions.json` names the file the
 transcoder read by its size and quick hash (`source.sizeBytes`,
