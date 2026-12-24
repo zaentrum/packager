@@ -5502,7 +5502,7 @@ def _check_whole(original: Path, files: list[Path], remedy: str) -> None:
 
 
 def _reach(
-    lines: Iterable[str], zero: float, *, recording: bool = False, encoded: bool = False,
+    lines: Iterable[str], zero: float, *, recording: bool = False, handed_over: bool = False,
     listed: _Listed | None = None,
 ) -> dict[int, float]:
     """Where each stream of a file ends, in seconds of its package, by stream
@@ -5519,10 +5519,13 @@ def _reach(
     Where the clock was moved on before a picture was coded, the last picture
     decoded in the old clock is shown in the new one: by its time it would
     make the old part as long as the jump. Where what is held to the file was
-    `encoded` anew from it, that time doesn't count if a sound's clock jumps on
-    by as much at the same place. With no sound that says so, the jump may be a
-    hole in the picture, and it counts. A copy keeps the time, and is held to
-    it.
+    `handed_over` (made of it by the transcoder), that time doesn't count if a
+    sound's clock jumps on by as much at the same place. With no sound that
+    says so, the jump may be a hole in the picture, and it counts. That goes
+    for a stream copy as well: one that closes the jump still shows that one
+    picture as late as the file does, and held to that time a whole copy would
+    be taken to lack the jump. A file packaged as it is shows the picture
+    there, and is held to it.
 
     A stream counts from its first key packet; a packet marked to be discarded
     or as corrupt doesn't count. `listed` is told where each stream starts and
@@ -5567,7 +5570,7 @@ def _reach(
             spans.append([start, start, start])
         span = spans[-1]
         span[0], span[1] = min(span[0], start), max(span[1], start)
-        if encoded and recording and start - at > _CLOSED_SECONDS:
+        if handed_over and recording and start - at > _CLOSED_SECONDS:
             ahead.append((span, at, start - at))
         else:
             span[2] = max(span[2], start)
@@ -5736,7 +5739,7 @@ def _check_against_original(
     def reaches() -> dict[int, float]:
         try:
             return _source_packets(original, zero, partial(
-                _reach, recording=recording, encoded=True, listed=listing))
+                _reach, recording=recording, handed_over=True, listed=listing))
         except _ToolFailed as e:
             unchecked(str(e)[:300])             # the decode alone tells
             return {}

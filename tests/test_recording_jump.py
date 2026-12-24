@@ -2,6 +2,7 @@
 from it is shorter than the length such a file states."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -41,14 +42,14 @@ def test_a_picture_shown_after_a_jump_needs_a_sound_that_jumps_with_it(
     sound: list[str], reaches: float,
 ) -> None:
     listing = [*PICTURE, *sound]
-    assert pk._reach(listing, 0.0, recording=True, encoded=True)[0] == reaches
+    assert pk._reach(listing, 0.0, recording=True, handed_over=True)[0] == reaches
 
 
 @pytest.mark.parametrize(("how", "reaches"), [
-    ({"recording": True}, 19.0),            # a copy keeps the picture where it is shown
-    ({"encoded": True}, 20.0),              # any other file has one clock
-], ids=["copy", "not-a-recording"])
-def test_only_what_is_encoded_from_a_recording_is_short_by_that_picture(
+    ({"recording": True}, 19.0),        # packaged as it is, the picture is shown there
+    ({"handed_over": True}, 20.0),      # any other file has one clock
+], ids=["as-it-is", "not-a-recording"])
+def test_only_what_is_made_of_a_recording_is_short_by_that_picture(
     how: dict, reaches: float,
 ) -> None:
     listing = [*PICTURE, *_heard(0, 1, 2, 3, 18, 19, 20)]
@@ -107,9 +108,33 @@ def test_a_picture_that_jumps_alone_is_not_taken_for_a_clock(
 
 
 @REAL
-def test_a_copy_of_such_a_recording_is_still_refused(
+def test_a_whole_stream_copy_of_such_a_recording_lacks_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The copy shows one picture 15 s late, past where its sound ends."""
+    """A transcoder's copy keeps the picture 15 s late. Held to that time, the
+    whole copy would be recorded as lacking the end of its source."""
+    src = _jumping(tmp_path / "film.ts")
+    inbox = tmp_path / "_inbox" / ITEM
+    inbox.mkdir(parents=True)
+    _ff("-i", str(src), "-map", "0:v", "-map", "0:a", "-c", "copy", "-f", "matroska",
+        str(inbox / "prepared.mkv"))
+    (inbox / "renditions.json").write_text(json.dumps({
+        "version": 1, "itemId": ITEM, "segmentSeconds": 6,
+        "timestampOffset": -pk._ffprobe(src).start_time, "source": {},
+        "video": [{"id": "v0", "file": "prepared.mkv", "encoder": "copy"}],
+    }))
+    lost: list = []
+    held = pk._check_against_original
+    monkeypatch.setattr(pk, "_check_against_original",
+                        lambda *args: lost.append(held(*args)) or lost[-1])
+    _package(tmp_path, monkeypatch, src, inbox)
+    assert lost == [[]]
+
+
+@REAL
+def test_such_a_recording_packaged_as_it_is_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It shows one picture 15 s late, past where its sound ends."""
     with pytest.raises(pk.PackageError, match=r"v0 holds 2\d\.\d s of 3\d\.\d s"):
         _package(tmp_path, monkeypatch, _jumping(tmp_path / "film.ts"), None)

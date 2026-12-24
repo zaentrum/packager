@@ -471,11 +471,14 @@ ffmpeg closes it.
 
 Where the clock was moved on before a picture was coded, the last picture
 decoded in the old clock has the new one's time to be shown at, and by that
-time the old part would be as long as the jump. Against what was encoded anew
-from the file it isn't taken for that long, where a sound's clock jumps on by
-as much (to 1 s) at the same place (to 2 s): the clock moved for both. With no
-such sound the jump may be a hole in the picture, and counts. A copy keeps that
-picture where it is shown, and is held to it.
+time the old part would be as long as the jump. Against what a transcoder made
+of the file it isn't taken for that long, where a sound's clock jumps on by as
+much (to 1 s) at the same place (to 2 s): the clock moved for both. With no
+such sound the jump may be a hole in the picture, and counts. That goes for a
+stream copy as well: one that closes the jump still shows that one picture as
+late as the file does, and held to that time a whole copy would be taken to
+lack the jump. A recording packaged as it is shows the picture there, and is
+held to it.
 
 A rendition that ends before that is not refused yet: the original is decoded
 from where it ends, until one picture, or some sound, comes out (a recording
@@ -522,6 +525,9 @@ all the same. Not found by this:
   says more than is there: an MPEG stream (`.ts`, `.mpg`, `.vob`) cut at any
   byte, a Matroska file without a Segment size or lengths, a file that was
   written again from a damaged one, so that its heads say what it holds;
+- one stream-copy quality of a recording whose clock jumps that lacks pictures
+  after the jump: the old clock's last picture, shown as late as the jump, makes
+  it long enough;
 - an MP4 of the full size whose end was never written (zeros), unless what is
   made of it comes out short: its packets are all listed;
 - an end that is missing from a file whose packets can't be listed and whose
