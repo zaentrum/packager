@@ -90,6 +90,50 @@ def test_a_file_that_says_nothing_of_it(data: bytes, tmp_path: Path) -> None:
     assert _missing(tmp_path, data) == 0
 
 
+def _chunk(kind: bytes, content: bytes, *, size: int | None = None) -> bytes:
+    """A RIFF chunk, of an even length in the file whatever it says."""
+    said = len(content) if size is None else size
+    return kind + struct.pack("<I", said) + content + b"\0" * (len(content) % 2)
+
+
+def _list(form: bytes, content: bytes, *, kind: bytes = b"LIST", size: int | None = None) -> bytes:
+    return _chunk(kind, form + content, size=size)
+
+
+def _riff(form: bytes, *chunks: bytes, size: int | None = None) -> bytes:
+    return _list(form, b"".join(chunks), kind=b"RIFF", size=size)
+
+
+def _avi(movi: int | None = None, riff: int | None = None) -> bytes:
+    """An AVI: heads, padding of an odd length, the movie list and the index."""
+    return _riff(b"AVI ", _list(b"hdrl", b"h" * 20), _chunk(b"JUNK", b"j" * 7),
+                 _list(b"movi", b"m" * 100, size=movi), _chunk(b"idx1", b"i" * 16), size=riff)
+
+
+# OpenDML: what is past the first gigabyte comes in lists of its own.
+OPENDML = _avi() + _riff(b"AVIX", _list(b"movi", b"n" * 100))
+
+
+@pytest.mark.parametrize(("data", "missing"), [
+    (_avi(), 0),
+    (_avi()[:-40], 16),             # inside the movie list
+    (_avi()[:-10], 0),              # inside the index alone: the film is all there
+    (OPENDML, 0),
+    (OPENDML[:-30], 30),
+    (OPENDML[:len(_avi()) + 6], 0),  # where one list ends: nothing says more
+    # A RIFF's own size is wrong in files that lack nothing.
+    (_avi(riff=10_000), 0),
+    (_avi(riff=8), 0),
+    # A writer that could not go back to the sizes.
+    (_avi(movi=0xFFFFFFFF, riff=0xFFFFFFFF), 0),
+    (_avi(movi=0)[:-40], 0),
+    (_avi() + bytes(4000), 0),
+], ids=["whole", "cut", "index-cut", "opendml", "opendml-cut", "opendml-boundary",
+        "riff-too-long", "riff-too-short", "unwritten", "unwritten-zero", "zeros-after"])
+def test_an_avi_that_ends_inside_its_movie_list(data: bytes, missing: int, tmp_path: Path) -> None:
+    assert _missing(tmp_path, data) == missing
+
+
 def test_no_more_than_the_heads_is_read_of_a_file_of_many_fragments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -163,13 +207,15 @@ def _a_little_cut(tmp_path: Path, ext: str) -> Path:
         front = tmp_path / "front.mp4"
         _ff("-i", src, "-c", "copy", "-movflags", "+faststart", front)
         src = front
-    os.truncate(src, int(src.stat().st_size * 0.995))
+    # An AVI's index comes last, and losing that loses nothing of the film.
+    media = src.read_bytes().rindex(b"idx1") if ext == "avi" else src.stat().st_size
+    os.truncate(src, int(media * 0.995))
     return src
 
 
 @REAL
 @pytest.mark.parametrize("how", ["as-it-is", "handoff"])
-@pytest.mark.parametrize("ext", ["mkv", "mp4"])
+@pytest.mark.parametrize("ext", ["mkv", "mp4", "avi"])
 def test_a_film_that_lost_less_than_a_rendition_may_is_refused(
     ext: str, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -193,3 +239,14 @@ def test_a_file_the_transcoder_made_that_is_cut_off_is_refused_and_named(
                                               rf"original \({made}\) ends \d+ bytes before its "
                                               r"container says it does: re-encode it$"):
         _package(tmp_path, monkeypatch, src, inbox)
+
+
+@REAL
+def test_a_whole_avi_with_a_wrong_riff_size_is_packaged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src = _film(tmp_path / "f.avi")
+    data = bytearray(src.read_bytes())
+    struct.pack_into("<I", data, 4, len(data) + 5000)
+    src.write_bytes(data)
+    _package(tmp_path, monkeypatch, src, None)

@@ -421,12 +421,12 @@ where its packets do in a whole file. The message names the stream:
 again`.
 
 **Nor is a file that ends before its container says it does**, whatever its
-streams seem to hold: an MP4 whose media data (`mdat`, `moof`), or a Matroska
-file whose Segment, runs past the end of the file. That is asked of the
-original and of every file the package is made of, by reading a few heads, and
-it fails the step with `the source is cut off: …`. A Matroska file whose
-Segment has no size (written where its writer could not go back) says nothing
-of it.
+streams seem to hold: an MP4 whose media data (`mdat`, `moof`), a Matroska file
+whose Segment, or an AVI whose movie list (`movi`, each of them in an OpenDML
+file) runs past the end of the file. That is asked of the original and of every
+file the package is made of, by reading a few heads, and it fails the step with
+`the source is cut off: …`. A Matroska Segment or an AVI list whose size was
+never written (its writer could not go back) says nothing of it.
 
 "Shorter" is by more than 1 s, or more than 0.02 % of a film longer than
 83 minutes; healthy files fall short by 0.1 s at most. The failed step says
@@ -524,7 +524,8 @@ all the same. Not found by this:
 - an original that lost its end where neither its container nor a stream of it
   says more than is there: an MPEG stream (`.ts`, `.mpg`, `.vob`) cut at any
   byte, a Matroska file without a Segment size or lengths, a file that was
-  written again from a damaged one, so that its heads say what it holds;
+  written again from a damaged one, so that its heads say what it holds, an AVI
+  cut where one of its `RIFF` lists ends or written without list sizes;
 - one stream-copy quality of a recording whose clock jumps that lacks pictures
   after the jump: the old clock's last picture, shown as late as the jump, makes
   it long enough;
