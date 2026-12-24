@@ -599,6 +599,7 @@ something:
 |---|---|
 | `end_missing=` | the renditions that lack the original's end, which can't be decoded: `v0:5390.0/5400.0s` |
 | `hdr10=` | `partial`: the original wasn't there, and v0 doesn't have both kinds |
+| `subs_no_rendition=` | the WebVTT subtitles (by id: `sub2`) that have no HLS rendition: shaka-packager could not make one. The sidecar `subs/N.vtt` is there |
 | `fonts_left_out=` | the attachments' file names (`streamN` without one), or `unread`: they couldn't be listed |
 | `subs_left_out=` | subtitle file names, and embedded tracks by their ids (`sub2`; `sub2.ass`: the styled original alone) |
 | `subs_missing=` | names of subtitle files that are not there |

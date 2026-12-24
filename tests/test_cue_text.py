@@ -1,7 +1,8 @@
 """A subtitle line that begins with a line break, or has two in a row: ffmpeg
 writes it into the WebVTT copy with an empty line in it, which ends a WebVTT
-cue. No cue's text in a package's subs/N.vtt holds one (_join_cue_text). The
-cases with real ffmpeg skip without it, the one that packages also without
+cue. No cue's text in a package's subs/N.vtt holds one (_join_cue_text), and
+a WebVTT subtitle without an HLS rendition is said in the step's details. The
+cases with real ffmpeg skip without it, those that package also without
 shaka-packager."""
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from packager import packager as pk
+from packager import worker
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg on PATH")
 needs_packaging = pytest.mark.skipif(
@@ -210,3 +212,24 @@ def test_a_packaged_title_has_every_word_and_every_track(tmp_path: Path, monkeyp
         assert f",,{text}\n" in styled.replace("\r\n", "\n")
     assert lacks == {}
     assert all(not key.startswith("_") for s in subs for key in s)
+
+
+@needs_packaging
+def test_a_rendition_that_cant_be_made_is_said_in_the_steps_details(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    run = pk._run_shaka
+
+    def refuses(command: list[str], folder: Path, what: str) -> None:
+        if what == "text s1":
+            raise pk.PackageError("shaka-packager exited 1: /a/path: its own words")
+        run(command, folder, what)
+
+    monkeypatch.setattr(pk, "_run_shaka", refuses)
+    manifest, root, lacks = _package(tmp_path, monkeypatch, _clip(tmp_path, _script()))
+    assert lacks == {"subs_no_rendition": ["sub1"]}
+    assert [s.get("hls") for s in manifest["subtitles"]] == ["hls/s0", None]
+    assert all(not key.startswith("_") for s in manifest["subtitles"] for key in s)
+    assert (root / "subs" / "1.vtt").is_file() and not (root / "hls" / "s1").exists()
+    details = worker._details(manifest, 1.0, lacks=lacks)
+    assert details.endswith(" subs_no_rendition=sub1") and "/a/path" not in details

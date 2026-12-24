@@ -468,7 +468,8 @@ class TitleGone(Exception):
 # What a package lacks that its title has, under the names a done step's
 # details give them, in their order; a file's name may hold anything, so the
 # names come last.
-LACKS = ("end_missing", "hdr10", "fonts_left_out", "subs_left_out", "subs_missing")
+LACKS = ("end_missing", "hdr10", "subs_no_rendition", "fonts_left_out", "subs_left_out",
+         "subs_missing")
 
 
 def lacking(found: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -1089,6 +1090,8 @@ def build_package(
     found = {
         "end_missing": [name for name, _loss in unread],
         "hdr10": ["partial"] if hdr10_found is not None and hdr10_found.partial else [],
+        # _package_text_tracks' mark, taken off the entries.
+        "subs_no_rendition": [s["id"] for s in subtitle_meta if s.pop("_no_rendition", False)],
         "fonts_left_out": fonts_left_out,
         "subs_left_out": subs_left_out,
         "subs_missing": [f.path.name for f in sub_files if f.gone],
@@ -6423,6 +6426,7 @@ def _package_text_tracks(
         except (PackageError, OSError, ValueError) as e:
             log.warning("packager.subs.hls_failed", rendition=rid, error=str(e)[:300])
             shutil.rmtree(out_root / "hls" / rid, ignore_errors=True)
+            entry["_no_rendition"] = True       # the step's details say it
             continue
         (out_root / scratch).unlink(missing_ok=True)
         if stats.segments == 0:

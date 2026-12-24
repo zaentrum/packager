@@ -530,7 +530,8 @@ def _details(manifest: dict[str, Any], seconds: float,
     the listed renditions it lacks (missing=) and what else it lacks that
     the title has, last, as a file's name may hold anything: an end of the
     original that can't be decoded (end_missing=), HDR10 metadata not known
-    whole (hdr10=partial), fonts (fonts_left_out=), subtitles
+    whole (hdr10=partial), WebVTT subtitles without an HLS rendition
+    (subs_no_rendition=), fonts (fonts_left_out=), subtitles
     (subs_left_out=) and subtitle files not found (subs_missing=)."""
     renditions = manifest.get("renditions") or {}
     video = renditions.get("video") or []
