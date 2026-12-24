@@ -4175,6 +4175,8 @@ def _extract_subtitles(
     # (_shift_vobsub).
     for c in sidecars:
         if c.index in written and c.format == "webvtt":
+            if codecs[c.index] in _HARD_SPACE_CODECS:
+                _hard_spaces(subs_dir / c.name, c.index)
             _join_cue_text(subs_dir / c.name, c.index)
         if c.index in written and c.format in ("webvtt", "pgs"):
             _clip_before_zero(subs_dir / c.name, c.format, c.index)
@@ -4407,6 +4409,27 @@ def _extract_styled(src: Path, subs_dir: Path, c: _Sidecar, timeout: float,
         _blame("a subtitle script can't be copied", "", src)
         return False
     return True
+
+
+# The text tracks whose hard space is one by their format: an ASS or SSA
+# script writes it \h, and ffmpeg's WebVTT reader makes \h of &nbsp;. Its
+# WebVTT writer writes the two characters as they are. A \h a WebVTT text has
+# itself comes out with a U+2060 after the backslash, which its reader puts
+# there, so it is not one of them. In any other track (SRT, mov_text) the two
+# characters are the text's own.
+_HARD_SPACE_CODECS = frozenset({"ass", "ssa", "webvtt"})
+_NO_BREAK_SPACE = "\u00a0"
+
+
+def _hard_spaces(path: Path, idx: int) -> None:
+    """Make every \\h in a WebVTT file ffmpeg wrote a no-break space, U+00A0.
+    A file without one is left as ffmpeg wrote it."""
+    data = path.read_bytes()
+    spaces = data.count(rb"\h")
+    if not spaces:
+        return
+    _write_atomic(path, data.replace(rb"\h", _NO_BREAK_SPACE.encode()))
+    log.info("packager.subs.hard_spaces", idx=idx, spaces=spaces)
 
 
 # A timing line as ffmpeg's WebVTT writer writes one, a time before 0 with a
@@ -4943,6 +4966,9 @@ def _convert_subtitle_files(
                 raw = _convert_subtitle_file(f, target,
                                              tmpdir / f"subtitle-file-{n}{f.path.suffix.lower()}",
                                              shift)
+                text = _subtitle_text(raw, f.language)
+                if _is_script(text) or _is_webvtt(text):
+                    _hard_spaces(target, n)
                 _join_cue_text(target, n)
                 if _moves(shift):
                     _clip_before_zero(target, "webvtt", n)
@@ -4998,6 +5024,17 @@ def _convert_subtitle_file(f: _SubtitleFile, target: Path, utf8: Path,
     return raw
 
 
+def _is_script(text: str) -> bool:
+    """Whether a subtitle file's text is an ASS or SSA script: past the line
+    breaks before it, it begins with [Script Info], as ffmpeg's ASS reader
+    tells one by its content (an SRT file under any name is none)."""
+    return text.lstrip("\n").startswith("[Script Info]")
+
+
+def _is_webvtt(text: str) -> bool:
+    return text.startswith("WEBVTT")
+
+
 def _styled_file(raw: bytes, language: str, target: Path, shift: float = 0.0) -> bool:
     """Keep a subtitle file that is an ASS or SSA script at target, as it
     is: one whose text, past the line breaks before it, begins with
@@ -5009,7 +5046,7 @@ def _styled_file(raw: bytes, language: str, target: Path, shift: float = 0.0) ->
     moves (_convert_subtitle_files) is kept as its text in UTF-8 with its
     events' times moved (_shift_ass), its byte order mark as it was. False,
     and nothing written, for a file that is no script. Raises OSError."""
-    if not _subtitle_text(raw, language).lstrip("\n").startswith("[Script Info]"):
+    if not _is_script(_subtitle_text(raw, language)):
         return False
     if _moves(shift, 100):
         text = _shift_ass(_subtitle_text(raw, language, keep_line_ends=True), shift)

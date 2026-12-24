@@ -910,7 +910,11 @@ Windows-1252), converted to WebVTT by ffmpeg as the source's text
 tracks are, and written as `subs/N.vtt`, N counting on from the
 source's tracks, with the catalog's label as its `title` and
 `external: true`; from there on it is a subtitle track like the
-others. A file ffmpeg can't convert is left out, logged and named. No cue's
+others. A file ffmpeg can't convert is left out, logged and named. A hard space, `\h` in an ASS or SSA
+script and `&nbsp;` in a WebVTT text, is a no-break space (U+00A0) in the
+`subs/N.vtt`, of a source's track or a file; a styled script keeps its `\h`.
+The two characters `\h` in the text of an SRT, `mov_text` or WebVTT subtitle
+are the text's own and are not replaced. No cue's
 text in a `subs/N.vtt` holds an empty line, which would end the cue: ffmpeg
 writes one for a line break at a text's start, or for two in a row, and it is
 taken out; the cues, their times and their tags stay, and a styled script
