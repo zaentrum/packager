@@ -934,7 +934,8 @@ def build_package(
             hidden_start=hidden_start,
         )
         stereo = _stereo_loudness_of(audio_meta, options.stereo_loudness)
-        videos = [_StagedVideo(inputs.primary, packaging_source, probe)]
+        videos = [_StagedVideo(inputs.primary, packaging_source, probe,
+                               ticked=bool(hidden_start))]
         missing = list(inputs.missing)
         for rung in inputs.video[1:]:
             staged = _remux_video(rung, tmpdir, inputs.timestamp_offset, codecs, missing=missing)
@@ -2567,6 +2568,7 @@ class _StagedVideo:
     rung: VideoInput
     mp4: Path
     probe: _Probe
+    ticked: bool = False   # its first pictures last a tick each (_squeeze)
 
 
 def _remux_video(
@@ -5847,11 +5849,12 @@ def _packaged_reach(playlist: Path, seconds: float) -> float:
     return _by_tool(what, playlist, _in_time(what, playlist, read))
 
 
-def _retime(playlist: Path) -> bool:
+def _retime(playlist: Path, ticked: bool = False) -> bool:
     """fragments.retime of a video rendition's playlist; a storage that fails
-    its segments is waited for."""
+    its segments is waited for. A `ticked` rendition has pictures that last a
+    tick (_squeeze): no picture's length is taken from them."""
     try:
-        return fragments.retime(playlist)
+        return fragments.retime(playlist, ticks=0.001 if ticked else 0.0)
     except OSError as e:
         _blame("the package's own rendition can't be read", e.strerror or "", playlist)
         raise
@@ -6148,7 +6151,7 @@ def _run_shaka_packager(
         uri = f"{v.rung.id}/playlist.m3u8"
         # shaka's durations are decode times: written again where those
         # are not when the pictures show (fragments.py).
-        if _retime(hls_dir / uri):
+        if _retime(hls_dir / uri, v.ticked):
             log.info("packager.playlist.retimed", rendition=v.rung.id,
                      seconds=round(hls.playlist_stats(hls_dir / uri).duration, 3))
         stats = hls.playlist_stats(hls_dir / v.rung.id / "playlist.m3u8")

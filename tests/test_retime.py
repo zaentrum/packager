@@ -146,10 +146,23 @@ def test_one_picture_s_length_is_the_rendition_s(tmp_path: Path) -> None:
     assert fragments.retime(playlist) and _durations(playlist) == [1.0, 7.04]
 
 
+def test_a_tick_is_no_pictures_length(tmp_path: Path) -> None:
+    """A cut MP4's copy gives each picture from before the cut a tick: the
+    last picture of the rendition lasts as long as the shortest of the others,
+    not a tick. Without ticks named, as ever."""
+    segments = [_segment(0, [(1, 0), (2999, 0), (3000, 0)]),
+                _segment(6000, [(2000, 0), (2000, 0)]),
+                _segment(10000, [(40, 10000)])]
+    for ticks, last in ((0.001, 0.04), (0.0, 0.001)):
+        playlist = _rendition(tmp_path, [6.0, 4.0, 0.04], segments)
+        assert fragments.retime(playlist, ticks=ticks)
+        assert _durations(playlist) == [6.0, 14.0, last]
+
+
 def test_a_storage_that_fails_the_segments_is_waited_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def fails(_playlist: Path) -> bool:
+    def fails(_playlist: Path, **_kw: float) -> bool:
         raise OSError(errno.EIO, os.strerror(errno.EIO))
 
     monkeypatch.setattr(fragments, "retime", fails)

@@ -106,9 +106,10 @@ def _hidden(init: bytes) -> int:
     return 0
 
 
-def _times(playlist: Path) -> list[tuple[float, float]]:
+def _times(playlist: Path, ticks: float = 0.0) -> list[tuple[float, float]]:
     """When each segment a playlist lists starts and ends being shown, in
-    seconds; empty where one says nothing."""
+    seconds; empty where one says nothing. A sample that lasts `ticks` seconds
+    or less is no picture's length."""
     init_name, *names = hls.playlist_uris(playlist.read_text())
     init = (playlist.parent / init_name).read_bytes()
     header = _within(init, b"moov", b"trak", b"mdia", b"mdhd")
@@ -119,7 +120,7 @@ def _times(playlist: Path) -> list[tuple[float, float]]:
     trex = _within(init, b"moov", b"mvex", b"trex")
     duration = struct.unpack_from(">I", init, trex[0][0] + 12)[0] if trex else 0
     spans: list[tuple[int, int, int]] = []   # first shown, last shown, decoded to
-    shortest: list[int] = []
+    lengths: list[int] = []
     for name in names:
         with (playlist.parent / name).open("rb") as segment:
             samples = [s for fragment in _fragments(segment) for s in _samples(fragment, duration)]
@@ -127,16 +128,17 @@ def _times(playlist: Path) -> list[tuple[float, float]]:
             return []
         shown = [at + offset for at, offset, _ in samples]
         spans.append((min(shown), max(shown), max(at + d for at, _, d in samples)))
-        shortest.append(min(d for _, _, d in samples))
+        lengths += [d for _, _, d in samples if d > ticks * scale]
     # A sample's duration is the step to the next one decoded, not how long
     # its picture shows: the latest picture shows for one picture's length,
     # the rendition's shortest; where decoding ends later, until then.
     hidden = _hidden(init)
-    return [(max(first, hidden) / scale, max(last + min(shortest), end, hidden) / scale)
+    picture = min(lengths, default=0)
+    return [(max(first, hidden) / scale, max(last + picture, end, hidden) / scale)
             for first, last, end in spans]
 
 
-def retime(playlist: Path) -> bool:
+def retime(playlist: Path, *, ticks: float = 0.0) -> bool:
     """Write the durations of a video rendition's playlist again from when its
     segments are shown, where shaka's are off by more than _OFF_SECONDS: each
     segment lasts to the start of the next, the last to its own end. So the
@@ -145,7 +147,7 @@ def retime(playlist: Path) -> bool:
     rise. True where the playlist was written."""
     lines = playlist.read_text().splitlines()
     at = [i for i, line in enumerate(lines) if line.startswith("#EXTINF:")]
-    times = _times(playlist)
+    times = _times(playlist, ticks)
     if not at or len(at) != len(times):
         return False
     starts = [start for start, _ in times] + [times[-1][1]]
