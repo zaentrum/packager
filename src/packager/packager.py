@@ -82,7 +82,7 @@ from typing import Any, TypeVar
 
 import structlog
 
-from . import fragments, hdr10, hls, regions
+from . import cutoff, fragments, hdr10, hls, regions
 from . import libv2_records as rec
 from .fonts import font_format, font_names
 from .machine import STORAGE_WORDS, NotReady, make_below, make_folder, run_tool, storage_fails
@@ -960,6 +960,7 @@ def build_package(
         unread = _check_against_original(
             stage / "hls", videos, [*audio_meta, *surround_meta], inputs, Path(source_path),
             remedy)
+        _check_whole(Path(source_path), [v.rung.path for v in videos], remedy)
 
     # Trickplay runs against the original source — only 1 frame
     # per TRICKPLAY_INTERVAL_SEC, so HEVC decode cost is small
@@ -5393,6 +5394,30 @@ def _check_lengths(
         _blame("the package is shorter than its source", "", path)
         raise PackageError(f"the package is shorter than its source: {name} holds {got:.1f} s "
                            f"of {expected:.1f} s: {mend}")
+
+
+def _check_whole(original: Path, files: list[Path], remedy: str) -> None:
+    """No package is done of a file that ends before its container says it
+    does, however long its streams seem (cutoff.py): PackageError, or
+    NotReady where the storage fails it. A file that is not there can't be
+    held to anything."""
+    for path in dict.fromkeys([original, *files]):
+        try:
+            lacks = cutoff.missing_bytes(path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            _blame("the source can't be read", e.strerror or "", path)
+            raise
+        if not lacks:
+            continue
+        of, mend = ((f"a file made of the original ({path.name})", remedy)
+                    if path != original else ("the original", (
+                        "check or replace the original, then "
+                        + (remedy if remedy == PACKAGE_EXTRA else "package it again"))))
+        _blame("the source is cut off", "", path)
+        raise PackageError(f"the source is cut off: {of} ends {lacks} bytes before its "
+                           f"container says it does: {mend}")
 
 
 def _reach(

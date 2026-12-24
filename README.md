@@ -401,6 +401,14 @@ fails (`the package is shorter than its source`)
 - or where the rendition ends before the stream's packets do, or is shorter
   than they are apart.
 
+**Nor is a file that ends before its container says it does**, whatever its
+streams seem to hold: an MP4 whose media data (`mdat`, `moof`), or a Matroska
+file whose Segment, runs past the end of the file. That is asked of the
+original and of every file the package is made of, by reading a few heads, and
+it fails the step with `the source is cut off: …`. A Matroska file whose
+Segment has no size (written where its writer could not go back) says nothing
+of it.
+
 "Shorter" is by more than 1 s, or more than 0.02 % of a film longer than
 83 minutes; healthy files fall short by 0.1 s at most. The failed step says
 what to do: `re-encode it` (`package the extra again (packageExtra)`) for a

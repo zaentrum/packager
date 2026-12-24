@@ -1,0 +1,149 @@
+"""A file that ends before its container says it does is refused, however long
+its streams seem: a held picture, stored early, or a loss shorter than any
+rendition may lack, leaves every length looking right."""
+
+from __future__ import annotations
+
+import os
+import struct
+from pathlib import Path
+
+import pytest
+from test_half_a_film import REAL
+from test_healthy_lengths import _ff, _film, _handoff
+from test_package_real import _package
+
+from packager import cutoff
+from packager import packager as pk
+from packager.machine import NotReady
+
+
+def _box(kind: str, content: bytes, *, long: bool = False) -> bytes:
+    if long:
+        return struct.pack(">I4sQ", 1, kind.encode(), 16 + len(content)) + content
+    return struct.pack(">I4s", 8 + len(content), kind.encode()) + content
+
+
+def _element(ident: str, content: bytes, *, width: int = 8, size: int | None = None) -> bytes:
+    """An EBML element, its size in `width` bytes; `size` None is the content's."""
+    size = len(content) if size is None else size
+    return (bytes.fromhex(ident) + ((1 << 7 * width) | size).to_bytes(width, "big") + content)
+
+
+def _mkv(*, width: int = 8, unknown: bool = False, void: bool = False) -> bytes:
+    head = _element("1A45DFA3", b"\x42\x86\x81\x01", width=1)
+    cluster = _element("1F43B675", b"x" * 100, width=1)
+    size = (1 << 7 * width) - 1 if unknown else None
+    return (head + (_element("EC", b"\0" * 9, width=1) if void else b"")
+            + _element("18538067", cluster, width=width, size=size))
+
+
+def _missing(tmp_path: Path, data: bytes) -> int:
+    path = tmp_path / "f"
+    path.write_bytes(data)
+    return cutoff.missing_bytes(path)
+
+
+MP4 = _box("ftyp", b"isom") + _box("moov", b"m" * 40) + _box("mdat", b"d" * 100)
+
+
+@pytest.mark.parametrize(("data", "missing"), [
+    (MP4, 0),
+    (MP4[:-1], 1),
+    (MP4[:-60], 60),
+    # The size in 64 bits.
+    (_box("ftyp", b"isom") + _box("mdat", b"d" * 100, long=True)[:-7], 7),
+    # A fragment that is not all there.
+    (MP4 + _box("moof", b"f" * 50)[:-5], 5),
+    # A box that holds no media may end early: nothing of the film is gone.
+    (MP4 + _box("free", b"\0" * 50)[:-5], 0),
+    # A box that lasts to the end of the file says nothing.
+    (_box("ftyp", b"isom") + struct.pack(">I4s", 0, b"mdat") + b"d" * 9, 0),
+    (MP4 + b"\0\0\0", 0),
+], ids=["whole", "a-byte", "cut", "64-bit", "fragment", "free", "to-the-end", "trailing"])
+def test_an_mp4_that_ends_inside_its_media(data: bytes, missing: int, tmp_path: Path) -> None:
+    assert _missing(tmp_path, data) == missing
+
+
+@pytest.mark.parametrize(("data", "missing"), [
+    (_mkv(), 0),
+    (_mkv()[:-30], 30),
+    (_mkv(width=4)[:-1], 1),
+    (_mkv(void=True)[:-30], 30),
+    # A writer that could not go back left the size open: nothing is said.
+    (_mkv(unknown=True)[:-30], 0),
+    (_mkv(width=1, unknown=True)[:-30], 0),
+    # More after the Segment than it says is no lack.
+    (_mkv() + b"\0" * 20, 0),
+], ids=["whole", "cut", "short-size", "after-padding", "unknown", "unknown-short", "longer"])
+def test_a_matroska_file_that_ends_inside_its_segment(
+    data: bytes, missing: int, tmp_path: Path,
+) -> None:
+    assert _missing(tmp_path, data) == missing
+
+
+@pytest.mark.parametrize("data", [b"", b"x", b"RIFF\x10\0\0\0AVI " + b"\0" * 4, _mkv()[:12],
+                                  b"\x47" + b"\0" * 400],
+                         ids=["empty", "a-byte", "avi", "half-a-head", "mpeg"])
+def test_a_file_that_says_nothing_of_it(data: bytes, tmp_path: Path) -> None:
+    assert _missing(tmp_path, data) == 0
+
+
+def test_the_run_is_refused_for_a_cut_file_and_says_which(tmp_path: Path) -> None:
+    original, made = tmp_path / "film.mp4", tmp_path / "prepared.mp4"
+    original.write_bytes(MP4)
+    made.write_bytes(MP4)
+    pk._check_whole(original, [made, original, made], "re-encode it")
+    pk._check_whole(tmp_path / "gone.mp4", [made], "re-encode it")   # nothing to hold it to
+    made.write_bytes(MP4[:-9])
+    with pytest.raises(pk.PackageError, match=r"^the source is cut off: a file made of the "
+                                              r"original \(prepared\.mp4\) ends 9 bytes before "
+                                              r"its container says it does: re-encode it$"):
+        pk._check_whole(original, [made], "re-encode it")
+    original.write_bytes(MP4[:-3])
+    for remedy, mend in (("re-encode it", "package it again"),
+                         (pk.PACKAGE_EXTRA, pk.PACKAGE_EXTRA)):
+        with pytest.raises(pk.PackageError) as refused:
+            pk._check_whole(original, [original], remedy)
+        assert str(refused.value) == (
+            "the source is cut off: the original ends 3 bytes before its container says it "
+            f"does: check or replace the original, then {mend}")
+
+
+@pytest.mark.parametrize("fails", ["gone", "denied"])
+def test_a_storage_that_fails_the_look_at_a_file_s_end_is_waited_for(
+    fails: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def looks(_path: Path) -> int:
+        raise OSError(5, "Input/output error") if fails == "gone" else PermissionError(13, "no")
+
+    monkeypatch.setattr(cutoff, "missing_bytes", looks)
+    with pytest.raises(NotReady if fails == "gone" else PermissionError):
+        pk._check_whole(tmp_path / "f", [], "re-encode it")
+
+
+# ------------------------------------------------------------ real files
+
+
+def _a_little_cut(tmp_path: Path, ext: str) -> Path:
+    """A film without its last 0.5 % of bytes: less than any rendition may lack."""
+    src = _film(tmp_path / f"f.{ext}")
+    if ext == "mp4":            # its head at the front, so the cut leaves it readable
+        front = tmp_path / "front.mp4"
+        _ff("-i", src, "-c", "copy", "-movflags", "+faststart", front)
+        src = front
+    os.truncate(src, int(src.stat().st_size * 0.995))
+    return src
+
+
+@REAL
+@pytest.mark.parametrize("how", ["as-it-is", "handoff"])
+@pytest.mark.parametrize("ext", ["mkv", "mp4"])
+def test_a_film_that_lost_less_than_a_rendition_may_is_refused(
+    ext: str, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src = _a_little_cut(tmp_path, ext)
+    inbox = _handoff(tmp_path, src) if how == "handoff" else None
+    with pytest.raises(pk.PackageError, match=r"the source is cut off: the original ends \d+ "
+                                              r"bytes before"):
+        _package(tmp_path, monkeypatch, src, inbox)
