@@ -294,17 +294,16 @@ step, where the package lacks none of its renditions
 ([When a handoff is deleted](#when-a-handoff-is-deleted)).
 
 **Sound the transcoder left out.** A sound track that ended before the start
-of a cut file is not in the
-transcoder's encode, and `renditions.json` names it in `soundLeftOut`, by
-ffprobe's stream index in the original. Those tracks are passed over wherever
-v0's tracks are matched to the original's, so each kept track has its own
-language (a `trackLanguages` override counts the original's tracks, the left-out
-ones among them), title, marks, channels and `sourceStreamIndex`. A
-`manifest.json` gives each audio rendition its `ordinal` among the original's
-sound tracks beside `idx`, its place in v0. A library `package.json` lists the
-left-out streams in `fidelity.droppedSourceStreams`, with the loss
-`audio-dropped`; no rendition names them, which is what the deletion gate
-keeps an original for.
+of a cut file is not in the transcoder's encode, and `renditions.json` names it
+in `soundLeftOut`, by ffprobe's stream index in the original. Those tracks are
+passed over wherever v0's tracks are matched to the original's, so each kept
+track has its own language (a `trackLanguages` override counts the original's
+tracks, the left-out ones among them), title, marks, channels and
+`sourceStreamIndex`. A `manifest.json` gives each audio rendition its `ordinal`
+among the original's sound tracks beside `idx`, its place in v0. A library
+`package.json` lists the left-out streams in `fidelity.droppedSourceStreams`,
+with the loss `audio-dropped`; no rendition names them, which is what the
+deletion gate keeps an original for.
 
 A package without sound is made only where the handoff names every sound track
 of the original. The step fails, with `re-encode it`, where `soundLeftOut` is
