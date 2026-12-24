@@ -4408,9 +4408,9 @@ def _join_cue_text(path: Path, idx: int) -> None:
     its start, or two in a row, is an empty line, which ends a WebVTT cue:
     what follows belongs to none, is shown nowhere, and shaka-packager refuses
     the whole file. An empty line that more of the same cue's text follows is
-    taken out. Such a file holds cues alone, each after an empty line, so a
-    cue's text goes to the next timing line that has one before it. A file
-    without such a line is left as ffmpeg wrote it."""
+    taken out. Such a file holds cues alone, so a cue's text goes to the next
+    timing line: the empty lines before that one stay. A file without an
+    empty line within a cue is left as ffmpeg wrote it."""
     lines: list[bytes] = []
     empty: list[bytes] = []      # the empty lines since the last one with anything
     in_cue, joined = False, 0
@@ -4420,7 +4420,7 @@ def _join_cue_text(path: Path, idx: int) -> None:
         if not text:
             empty.append(line)
             continue
-        timing = bool(empty) and _VTT_TIMING.fullmatch(text) is not None
+        timing = _VTT_TIMING.fullmatch(text) is not None
         if in_cue and not timing:
             joined += len(empty)
         else:

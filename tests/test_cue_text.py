@@ -46,8 +46,8 @@ def _joined(tmp_path: Path, written: bytes) -> bytes:
      b"\n01:00:00.000 --> 01:00:01.000\n\nC\n",
      b"WEBVTT\n\n00:-1.-200 --> 00:00.-420\nA\n\n00:00.-420 --> 00:01.000 line:-1\nB\n"
      b"\n01:00:00.000 --> 01:00:01.000\nC\n"),
-    # A text that reads like a timing line, with no empty line before it,
-    # is text.
+    # A text that reads like a timing line, with no empty line before it:
+    # the lines around it stay with the cue.
     (b"WEBVTT\n\n00:01.000 --> 00:02.000\nA\n00:05.000 --> 00:06.000\n\nB\n",
      b"WEBVTT\n\n00:01.000 --> 00:02.000\nA\n00:05.000 --> 00:06.000\nB\n"),
     # A carriage return ends a WebVTT line too.
