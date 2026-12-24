@@ -1076,9 +1076,11 @@ What can't be told for certain is left out and logged
 be read, a file that isn't there, an edit list with more in it than where the
 track starts, an AAC sound that doesn't name ffmpeg's encoder, a DVB subtitle;
 start and pictures of a rendition that begins with pictures of an open group
-whose key picture is gone, as a decoder may show them or not; `pictures` alone
-of one where a picture after the first gives way to the next in less than a
-millisecond, since counting it could hide that another is missing.
+whose key picture is gone, as a decoder may show them or not, and of one with a
+segment that doesn't begin with a key picture or a sample without a byte;
+`pictures` alone of one where a picture after the first gives way to the next
+in less than a millisecond, since counting it could hide that another is
+missing.
 0 always means that the file was read and has none.
 
 **Compatibility.** Rendition dirs stay `vN` / `aN`, so the existing

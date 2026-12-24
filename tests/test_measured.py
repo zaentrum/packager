@@ -24,7 +24,7 @@ def full(kind: bytes, flags: int, *parts: bytes, version: int = 0) -> bytes:
 
 
 def init(scale: int, *, edits: list[tuple[int, int]] | None = None, rate: int | None = None,
-         lasts: int = 0, more: bytes = b"") -> bytes:
+         lasts: int = 0, more: bytes = b"", flags: int = 0) -> bytes:
     """An init section of one track; `edits` are (duration, media time), and a
     sound's has its sampling rate."""
     kind = b"vide" if rate is None else b"soun"
@@ -38,20 +38,28 @@ def init(scale: int, *, edits: list[tuple[int, int]] | None = None, rate: int | 
             box(b"mdia", full(b"mdhd", 0, struct.pack(">IIII", 0, 0, scale, 0), bytes(4)),
                 full(b"hdlr", 0, bytes(4), kind, bytes(13)),
                 box(b"minf", box(b"stbl", full(b"stsd", 0, struct.pack(">I", 1), entry))))),
-        box(b"mvex", full(b"trex", 0, struct.pack(">IIIII", 1, 1, lasts, 0, 0))), more)
+        box(b"mvex", full(b"trex", 0, struct.pack(">IIIII", 1, 1, lasts, 0, flags))), more)
 
 
-def segment(base: int, samples: list[tuple[int, int]], first: bytes = b"\x00\x01") -> bytes:
+def segment(base: int, samples: list[tuple[int, int]], first: bytes = b"\x00\x01", *,
+            of_first: int | None = None, of_each: list[int] | None = None,
+            of_all: int | None = None) -> bytes:
     """A segment of one fragment: `samples` are (duration, composition
-    offset), `first` the bytes of the first one."""
+    offset), `first` the bytes of the first one; the flags of the first one,
+    of each and of all, where the fragment says them."""
     sizes = [len(first)] + [2] * (len(samples) - 1)
-    rows = b"".join(struct.pack(">IIi", d, n, o) for (d, o), n in zip(samples, sizes, strict=True))
+    said = [struct.pack(">I", x) for x in of_each or []] or [b""] * len(samples)
+    rows = b"".join(struct.pack(">II", d, n) + x + struct.pack(">i", o)
+                    for (d, o), n, x in zip(samples, sizes, said, strict=True))
+    flags = 0xB01 | (0x4 if of_first is not None else 0) | (0x400 if of_each else 0)
 
     def moof(at: int) -> bytes:
         return box(b"moof", full(b"mfhd", 0, struct.pack(">I", 1)), box(
-            b"traf", full(b"tfhd", 0x020000, struct.pack(">I", 1)),
+            b"traf", full(b"tfhd", 0x020000 | (0x20 if of_all is not None else 0), *(
+                struct.pack(">I", x) for x in (1, of_all) if x is not None)),
             full(b"tfdt", 0, struct.pack(">Q", base), version=1),
-            full(b"trun", 0xB01, struct.pack(">Ii", len(samples), at), rows, version=1)))
+            full(b"trun", flags, struct.pack(">Ii", len(samples), at),
+                 b"" if of_first is None else struct.pack(">I", of_first), rows, version=1)))
 
     head = moof(len(moof(0)) + 8)
     return box(b"styp", b"msdh") + head + box(b"mdat", first, bytes(2 * (len(samples) - 1)))
@@ -163,6 +171,49 @@ def test_an_edit_list_that_hides_pictures_of_a_cut_copy_tells_nothing(tmp_path: 
         measured.picture(r)
 
 
+def test_a_first_picture_of_a_whole_millisecond_is_one(tmp_path: Path) -> None:
+    r = rendition(tmp_path / "v0", init(90000), segment(0, [(90, 0), (3600, 0), (3600, 0)]))
+    assert measured.picture(r) == {"startMs": 0, "pictures": 3}
+
+
+KEY, NO_KEY = 0x02000000, 0x01010000
+
+
+@pytest.mark.parametrize(("track", "said", "whole"), [
+    (0, {}, True), (NO_KEY, {}, False),
+    (0, {"of_all": NO_KEY}, False), (NO_KEY, {"of_all": KEY}, True),
+    (0, {"of_each": [NO_KEY] * 4}, False), (NO_KEY, {"of_each": [KEY, *[NO_KEY] * 3]}, True),
+    (NO_KEY, {"of_first": KEY}, True), (0, {"of_all": KEY, "of_first": NO_KEY}, False),
+])
+def test_a_segment_that_does_not_begin_with_a_key_picture(
+    tmp_path: Path, track: int, said: dict, whole: bool,
+) -> None:
+    # Its key picture is gone, and what was made from it can't be decoded.
+    r = rendition(tmp_path / "v0", init(1000, flags=track), segment(0, GROUP, of_first=KEY),
+                  segment(160, GROUP, **said))
+    if whole:
+        assert measured.picture(r)["pictures"] == 8
+    else:
+        with pytest.raises(measured.Unreadable, match="seg-00002.m4s doesn't begin with a key"):
+            measured.picture(r)
+
+
+def test_a_later_fragment_of_a_segment_and_a_sound_need_no_key(tmp_path: Path) -> None:
+    head, _, rest = segment(160, GROUP, of_first=NO_KEY).partition(b"msdh")
+    assert head and rest
+    two = segment(0, GROUP, of_first=KEY) + rest
+    assert measured.picture(rendition(tmp_path / "v0", init(1000), two))["pictures"] == 8
+    sound = rendition(tmp_path / "a0", init(48000, rate=48000, flags=NO_KEY),
+                      segment(0, AAC, LAVC))
+    assert measured.sound(sound) == 21
+
+
+def test_a_sample_without_a_byte(tmp_path: Path) -> None:
+    v = rendition(tmp_path / "v0", init(1000), segment(0, GROUP), segment(160, GROUP, b""))
+    with pytest.raises(measured.Unreadable, match="without a byte"):
+        measured.picture(v)
+
+
 def test_segments_are_read_with_a_small_buffer(tmp_path: Path, monkeypatch) -> None:
     # Unless told, Python takes the file system's block size: a MiB of a share's.
     r = rendition(tmp_path / "v0", init(1000), segment(0, GROUP), segment(160, GROUP))
@@ -192,6 +243,10 @@ def test_an_edit_that_hides_by_one_length_and_not_by_the_other(tmp_path: Path) -
     (lambda r: (r / "seg-00002.m4s").write_bytes(b""), "holds nothing"),
     (lambda r: (r / "seg-00002.m4s").write_bytes(segment(160, GROUP)[:-16] + box(b"mdat", b"\0\0")),
      "not the samples'"),
+    (lambda r: (r / "seg-00002.m4s").write_bytes(segment(160, GROUP)[:-16]),
+     "a fragment without its media data"),
+    (lambda r: (r / "playlist.m3u8").write_text((r / "playlist.m3u8").read_text().replace(
+        "seg-00002.m4s", "seg-00001.m4s")), "one init section and its segments"),
     (lambda r: (r / "init.mp4").write_bytes(init(1000)[:-4]), "doesn't fit"),
     (lambda r: (r / "init.mp4").write_bytes(init(1000, edits=[(300, 0), (0, 400)])), "edit list"),
     (lambda r: (r / "init.mp4").write_bytes(init(1000, edits=[(300, 0)])), "edit list"),
@@ -260,6 +315,13 @@ def test_a_surround_sound_that_may_be_a_copy_or_an_encode(tmp_path: Path) -> Non
     r = rendition(tmp_path / "a1", init(48000, rate=48000), segment(0, [(1536, 0)] * 3))
     with pytest.raises(measured.Unreadable, match="a copy or an encode"):
         measured.sound(r, "")
+
+
+def test_a_sound_whose_packets_overlap(tmp_path: Path) -> None:
+    r = rendition(tmp_path / "a0", init(48000, rate=48000),
+                  segment(0, [(1024, 0), (1024, -1), (1024, 0)], LAVC))
+    with pytest.raises(measured.Unreadable, match="overlap"):
+        measured.sound(r)
 
 
 def test_a_sound_whose_first_segment_is_hidden(tmp_path: Path) -> None:

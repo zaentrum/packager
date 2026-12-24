@@ -49,6 +49,8 @@ _CUT_CLOCK = 90000
 # Of a segment only the boxes' heads and a fragment's list are read, with this
 # buffer: one as large as a file system's blocks may read nearly all of it.
 _BUFFER = 4096
+# The flag of a sample that can't be decoded from (sample_is_non_sync_sample).
+_NOT_A_KEY = 0x10000
 # What is not white space and shows nothing by itself: control characters and
 # those Unicode names Default_Ignorable_Code_Point, such as a zero-width space,
 # a direction mark or a soft hyphen.
@@ -73,7 +75,8 @@ class _Track:
     how long a sample lasts and how large it is where a fragment doesn't say
     (`lasts`, `size`), the media time its edit list starts at (`media`, None
     without an edit list), how long nothing is shown before (`empty`,
-    seconds), and a sound's sampling rate."""
+    seconds), a sound's sampling rate, and a sample's flags where a fragment
+    doesn't say."""
     id: int
     scale: int
     lasts: int
@@ -81,6 +84,7 @@ class _Track:
     media: int | None
     empty: Fraction
     rate: int | None
+    flags: int
 
 
 @dataclass(frozen=True)
@@ -166,7 +170,7 @@ def _track(init: bytes) -> _Track:
     a, b = _one(init, trak, b"tkhd")
     ident, = _get(">I", init, a + (20 if init[a] == 1 else 12), b)
     a, b = _one(init, moov, b"mvex", b"trex")
-    of, _, lasts, size = _get(">4I", init, a + 4, b)
+    of, _, lasts, size, flags = _get(">5I", init, a + 4, b)
     if of != ident:
         raise Unreadable("the defaults of another track")
     movie = _scale(init, _one(init, moov, b"mvhd"))
@@ -180,17 +184,19 @@ def _track(init: bytes) -> _Track:
         if len(entries) != 1:
             raise Unreadable("a sound of several codecs")
         rate = _get(">I", init, entries[0][1] + 24, entries[0][2])[0] >> 16
-    return _Track(ident, _scale(init, _one(init, mdia, b"mdhd")), lasts, size, media, empty, rate)
+    return _Track(ident, _scale(init, _one(init, mdia, b"mdhd")), lasts, size, media, empty, rate,
+                  flags)
 
 
-def _traf(moof: bytes, track: _Track) -> tuple[int, list[tuple[int, int, int]], int | None]:
+def _traf(moof: bytes, track: _Track) -> tuple[int, list[tuple[int, int, int]], int | None, bool]:
     """A movie fragment's samples: the time to decode the first at, each
-    one's (length, composition offset, bytes), and where the first one's data
-    starts, from the fragment's first byte (None where it doesn't say)."""
+    one's (length, composition offset, bytes), where the first one's data
+    starts, from the fragment's first byte (None where it doesn't say), and
+    whether the first one is marked to be decoded from (a key picture)."""
     traf = _one(moof, _one(moof, (0, len(moof)), b"moof"), b"traf")
     a, b = _one(moof, traf, b"tfhd")
     flags, of = _get(">II", moof, a, b)
-    at, lasts, size = a + 8, track.lasts, track.size
+    at, lasts, size, marked = a + 8, track.lasts, track.size, track.flags
     if of != track.id or flags & 0x01:
         raise Unreadable("a fragment of another track, or of another place")
     if flags & 0x02:
@@ -199,10 +205,12 @@ def _traf(moof: bytes, track: _Track) -> tuple[int, list[tuple[int, int, int]], 
         lasts, at = _get(">I", moof, at, b)[0], at + 4
     if flags & 0x10:
         size, at = _get(">I", moof, at, b)[0], at + 4
+    if flags & 0x20:
+        marked, at = _get(">I", moof, at, b)[0], at + 4
     a, b = _one(moof, traf, b"tfdt")
     base, = _get(">Q" if moof[a] == 1 else ">I", moof, a + 4, b)
     samples: list[tuple[int, int, int]] = []
-    data = None
+    data, first_marked = None, marked
     for a, b in _of(moof, traf, b"trun"):
         head, count = _get(">II", moof, a, b)
         version, flags = head >> 24, head & 0xFFFFFF
@@ -210,7 +218,9 @@ def _traf(moof: bytes, track: _Track) -> tuple[int, list[tuple[int, int, int]], 
         if flags & 0x001:
             first, at = _get(">i", moof, at, b)[0], at + 4
             data = first if data is None else data
-        at += 4 if flags & 0x004 else 0
+        of_first = None
+        if flags & 0x004:
+            of_first, at = _get(">I", moof, at, b)[0], at + 4
         fields = [f for f in (0x100, 0x200, 0x400, 0x800) if flags & f]
         if at + 4 * len(fields) * count != b:
             raise Unreadable("a list of samples that isn't as long as it says")
@@ -218,19 +228,22 @@ def _traf(moof: bytes, track: _Track) -> tuple[int, list[tuple[int, int, int]], 
         for _ in range(count):
             row = dict(zip(fields, struct.unpack_from(form, moof, at), strict=True))
             at += 4 * len(fields)
+            if not samples:
+                first_marked = row.get(0x400, marked) if of_first is None else of_first
             samples.append((row.get(0x100, lasts), row.get(0x800, 0), row.get(0x200, size)))
-    return base, samples, data
+    return base, samples, data, not first_marked & _NOT_A_KEY
 
 
 def _segment(file: BinaryIO, track: _Track) -> Iterator[tuple[int, list[tuple[int, int, int]],
-                                                              bytes]]:
+                                                              bytes, bool]]:
     """Each fragment of a segment: the time to decode its first sample at, its
-    samples (_traf), and the first one's bytes where it is a sound's. A
-    fragment and the media data behind it, as long as its samples are, and
-    nothing cut short."""
+    samples (_traf), the first one's bytes where it is a sound's, and whether
+    that one is a key picture. A fragment and the media data behind it, as long
+    as its samples are, and nothing cut short. A sample without a byte is none
+    a decoder gives anything of: it fails the read."""
     end = file.seek(0, 2)
     at = 0
-    open_: tuple[int, list[tuple[int, int, int]]] | None = None
+    open_: tuple[int, list[tuple[int, int, int]], bool] | None = None
     while at < end:
         file.seek(at)
         head = file.read(16)
@@ -246,10 +259,12 @@ def _segment(file: BinaryIO, track: _Track) -> Iterator[tuple[int, list[tuple[in
             if open_ is not None or size > _MOST_BYTES:
                 raise Unreadable("a fragment without its media data")
             file.seek(at)
-            base, samples, data = _traf(file.read(size), track)
+            base, samples, data, key = _traf(file.read(size), track)
             if not samples or data not in (None, size + 8):
                 raise Unreadable("a fragment whose samples lie elsewhere")
-            open_ = base, samples
+            if not all(n for _, _, n in samples):
+                raise Unreadable("a sample without a byte")
+            open_ = base, samples, key
         elif kind == b"mdat":
             if open_ is None or sum(s for _, _, s in open_[1]) != size - skip:
                 raise Unreadable("media data that is not the samples' its fragment lists")
@@ -257,7 +272,7 @@ def _segment(file: BinaryIO, track: _Track) -> Iterator[tuple[int, list[tuple[in
             if track.rate is not None:
                 file.seek(at + skip)
                 first = file.read(open_[1][0][2])
-            yield *open_, first
+            yield open_[0], open_[1], first, open_[2]
             open_ = None
         elif kind not in (b"styp", b"sidx", b"emsg", b"prft", b"free"):
             raise Unreadable(f"the box {kind!r} in a segment")
@@ -331,7 +346,9 @@ def _held(folder: Path, read: Read) -> _Shown:
     for n, path in enumerate(segments):
         held = len(samples)
         with path.open("rb", buffering=_BUFFER) as f:
-            for base, listed, data in _segment(f, track):
+            for base, listed, data, key in _segment(f, track):
+                if track.rate is None and len(samples) == held and not key:
+                    raise Unreadable(f"{path.name} doesn't begin with a key picture")
                 if decoded is not None and base < decoded:
                     raise Unreadable(f"{path.name} begins before the one before it ends")
                 first = first or data

@@ -536,7 +536,7 @@ def _shorter(rendition: Path, drop: int) -> None:
     data = seg.read_bytes()
     boxes = {k: (a, b) for k, a, b in measured._boxes(data)}
     a, b = boxes[b"moof"]
-    base, samples, _ = measured._traf(data[a - 8:b], track)
+    base, samples, _, _ = measured._traf(data[a - 8:b], track)
     samples = samples[:-drop]
     rows = b"".join(struct.pack(">IIi", d, n, o) for d, o, n in samples)
 
