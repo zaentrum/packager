@@ -18,6 +18,10 @@ title's is refused: its encodes are of the old file, and a `"file": null`
 rung is read from the new one. (One exception, in library.handoff: on the v2
 layout, one left in the package store's inbox is passed over.)
 
+`soundLeftOut`, only where there are any, names the source's sound streams
+that v0 does not carry, by ffprobe's stream index; packager.py holds it
+against the original.
+
 See the transcoder's README "Rendition contract" for the full schema.
 """
 
@@ -97,6 +101,9 @@ class PackageInputs:
     # The lower rungs the handoff lists whose file is not there, by the
     # list's names: what a package made from these inputs lacks.
     missing: tuple[str, ...] = ()
+    # The source's sound streams, by index, that the handoff says v0 does not
+    # carry (soundLeftOut).
+    sound_left_out: tuple[int, ...] = ()
 
     @property
     def primary(self) -> VideoInput:
@@ -151,6 +158,7 @@ def _from_contract(path: Path, inbox: Path, original: Path, remedy: str) -> Pack
     if not rungs:
         raise ContractError(f"{CONTRACT_FILE} lists no video renditions")
     check_made_from(contract.get("source"), original, remedy)
+    left_out = _sound_left_out(contract, remedy)
 
     offset = float(contract.get("timestampOffset") or 0.0)
     inputs: list[VideoInput] = []
@@ -187,7 +195,21 @@ def _from_contract(path: Path, inbox: Path, original: Path, remedy: str) -> Pack
         segment_seconds=int(seg) if seg else None,
         timestamp_offset=offset,
         contract=contract,
+        sound_left_out=left_out,
     )
+
+
+def _sound_left_out(contract: dict[str, Any], remedy: str) -> tuple[int, ...]:
+    """The contract's soundLeftOut, () without it. ContractError for anything
+    but a list of whole numbers: read any other way, it could let a package
+    lose sound unsaid."""
+    if "soundLeftOut" not in contract:
+        return ()
+    named = contract["soundLeftOut"]
+    if not isinstance(named, list) or not all(type(i) is int for i in named):
+        raise ContractError(f"{CONTRACT_FILE}: soundLeftOut is not a list of stream numbers "
+                            f"({json.dumps(named)[:100]}): {remedy}")
+    return tuple(sorted(set(named)))
 
 
 def _encoder_of(rung: dict[str, Any]) -> str | None:
