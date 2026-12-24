@@ -390,13 +390,23 @@ fails is not "there is none":
 Each rendition's playlist is held against what its source says the stream
 lasts (its duration, else its `DURATION` tag, else the file's), less what
 lies before the package's first picture. One that is shorter is compared
-with the source's packets, each stream's from its first key frame on (a
-recording may start between two), which reads the source once more: the step fails
-(`the package is shorter than its source`) where the file ends before the
-length it gives, or where the rendition holds less than the stream does.
+with the source's packets, which reads the source once more. They are
+counted as below, for what a rendition was made from: what an edit list
+hides is not missed, and a last picture's own length is not either. The step
+fails (`the package is shorter than its source`)
+
+- where the file ends before the length it gives, counted from 0, or from a
+  packet before it that is shown (a Matroska copy of an edit-listed MP4
+  holds what the list hid, and its length counts it);
+- or where the rendition ends before the stream's packets do, or is shorter
+  than they are apart.
+
 "Shorter" is by more than 1 s, or more than 0.02 % of a film longer than
-83 minutes; healthy files fall short by 0.1 s at most. A storage that fails
-is waited for instead.
+83 minutes; healthy files fall short by 0.1 s at most. The failed step says
+what to do: `re-encode it` (`package the extra again (packageExtra)`) for a
+file the transcoder made, `check or replace the original, then package it
+again` for the original. A storage that fails is waited for instead, and a
+listing that runs over an hour is tried as the decode below is.
 
 **Nor one shorter than what it was made from.** A file the transcoder hands
 over short says the shorter length itself, so what it made is also held

@@ -953,11 +953,13 @@ def build_package(
             subtitle_meta=subtitle_meta,
             hdr10_metadata=hdr10_found,
         )
+        remedy = PACKAGE_EXTRA if item_type == "extra" else REENCODE
         _check_lengths(stage / "hls", _as_packaged(videos, [*audio_meta, *surround_meta],
-                                                   inputs.timestamp_offset))
+                                                   inputs.timestamp_offset),
+                       Path(source_path), remedy)
         unread = _check_against_original(
             stage / "hls", videos, [*audio_meta, *surround_meta], inputs, Path(source_path),
-            PACKAGE_EXTRA if item_type == "extra" else REENCODE)
+            remedy)
 
     # Trickplay runs against the original source — only 1 frame
     # per TRICKPLAY_INTERVAL_SEC, so HEVC decode cost is small
@@ -5239,9 +5241,6 @@ def _is_there(what: str, path: Path) -> bool:
 _SHORT_SECONDS = 1.0
 _SHORT_SHARE = 0.0002
 _MPEG_CONTAINERS = ("mpegts", "mpeg")
-# A gap between a stream's packets this long is a hole in it, and no time it
-# holds: longer than any reordering of pictures.
-_HOLE_SECONDS = 0.5
 # The longest gap ffmpeg leaves in the times of an MPEG stream: past it, it
 # takes them for a new clock and closes the gap (-dts_delta_threshold).
 _CLOSED_SECONDS = 10.0
@@ -5283,15 +5282,12 @@ def _said_seconds(probe: _Probe, stream: dict[str, Any]) -> float | None:
 
 
 def _source_packets(
-    path: Path, zero: float, of: Callable[[Iterable[str], float], Any] | None = None,
-) -> Any:
-    """What a file holds from `zero` on, by stream index, and when its last
-    packet ends: read off its packets, as no header tells it. A stream
-    counts from its first key packet, as a copy of it does (a broadcast
-    recording may start between two), to where its last ends, less its
-    holes. A long film has millions of packets: they are read from a file,
-    never held at once. `of` takes the listing in _held's place; for it a
-    read that runs out of its time is not made again (_in_time)."""
+    path: Path, zero: float, of: Callable[[Iterable[str], float], T],
+) -> T:
+    """What `of` makes of ffprobe's listing of a file's packets, from `zero`
+    on: what no header tells. A long film has millions of packets: they are
+    read from a file, never held at once. A read that runs out of its time is
+    not made again (_in_time)."""
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as listing:
         def read() -> None:
             listing.seek(0)
@@ -5304,36 +5300,26 @@ def _source_packets(
                 check=True, stdin=subprocess.DEVNULL, timeout=3600)
 
         _by_tool("the source's packets can't be read", path,
-                 _in_time("the original's packets can't be listed", path, read) if of else read)
+                 _in_time("the source's packets can't be listed", path, read))
         listing.seek(0)
-        return (of or _held)(listing, zero)
+        return of(listing, zero)
 
 
-def _held(lines: Iterable[str], zero: float) -> tuple[dict[int, float], float]:
-    """_source_packets, of ffprobe's listing. The packets' own lengths are
-    not added up: a container may keep them in whole milliseconds, which
-    over a long track loses minutes."""
-    first: dict[int, float] = {}
-    last: dict[int, float] = {}
-    holes: dict[int, float] = {}
-    keyed: set[int] = set()
-    end = 0.0
-    for line in lines:
-        said = dict(part.split("=", 1) for part in line.strip().split("|") if "=" in part)
-        pts, length = _seconds(said.get("pts_time")), _seconds(said.get("duration_time"))
-        if pts is None or not said.get("stream_index", "").isdigit():
-            continue
-        index, stop = int(said["stream_index"]), pts + (length or 0.0)
-        end = max(end, stop)
-        if "K" in said.get("flags", "K"):
-            keyed.add(index)
-        if index not in keyed or (pts < zero and stop <= zero):
-            continue
-        if index in last and pts - last[index] > _HOLE_SECONDS:
-            holes[index] = holes.get(index, 0.0) + pts - last[index]
-        first[index] = min(first.get(index, pts), pts)
-        last[index] = max(last.get(index, stop), stop)
-    return {i: last[i] - max(first[i], zero) - holes.get(i, 0.0) for i in first}, end
+@dataclass
+class _Listed:
+    """A file's packets: where each stream ends, in seconds of its package
+    (_reach), and, in the file's own times, where each starts and between
+    which all of them lie."""
+    reach: dict[int, float] = field(default_factory=dict)
+    starts: dict[int, float] = field(default_factory=dict)
+    first: float = 0.0      # the earliest packet that is shown, where before 0
+    end: float = 0.0        # where the last packet of all ends
+
+
+def _listed(lines: Iterable[str], zero: float, *, recording: bool) -> _Listed:
+    out = _Listed()
+    out.reach = _reach(lines, zero, recording=recording, listed=out)
+    return out
 
 
 def _as_packaged(
@@ -5353,6 +5339,7 @@ def _as_packaged(
 
 def _check_lengths(
     hls_dir: Path, renditions: list[tuple[str, _Probe, dict[str, Any], Path, float]],
+    original: Path, remedy: str,
 ) -> None:
     """A package is not done with less than its source holds, whatever the
     tools said: a read that stops early can end a run well. `renditions`:
@@ -5360,38 +5347,57 @@ def _check_lengths(
     the file's time the package has at 0 (_zero_of). A playlist as long as
     its stream is said to be needs no look. One that is shorter is held
     against the file's packets: the file has to be as long as it says, and
-    the rendition as long as what its stream holds. Else PackageError, or
-    NotReady where the storage fails the file."""
-    looked: dict[tuple[Path, float], tuple[dict[int, float], float]] = {}
+    the rendition has to end where its stream's packets do (_reach, as
+    _check_against_original has it) and be as long as they are apart. Else
+    PackageError, with `remedy` for a rendition of a file other than the
+    `original`, or NotReady where the storage fails the file."""
+    looked: dict[tuple[Path, float], _Listed] = {}
     for name, probe, stream, path, zero in renditions:
-        got = hls.playlist_stats(hls_dir / name / "playlist.m3u8").duration
+        playlist = hls_dir / name / "playlist.m3u8"
+        got = hls.playlist_stats(playlist).duration
         said = _said_seconds(probe, stream)
         if said is None:
             continue
         expected = said - max(0.0, zero - (_seconds(stream.get("start_time")) or 0.0))
         if got >= expected - _may_lack(said):
             continue
+        mend = remedy if path != original else (
+            "check or replace the original, then "
+            + (remedy if remedy == PACKAGE_EXTRA else "package it again"))
+        recording = probe.container in _MPEG_CONTAINERS
         if (path, zero) not in looked:
-            looked[path, zero] = _source_packets(path, zero)
-        held, end = looked[path, zero]
+            try:
+                looked[path, zero] = _source_packets(
+                    path, zero, partial(_listed, recording=recording))
+            except _ToolFailed as e:
+                raise PackageError(f"{e}: {mend}") from e
+        listed = looked[path, zero]
         whole = probe.duration_ms / 1000
         # An MPEG stream's length counts from its first time, which a
-        # recording has hours on; a header's counts from 0.
-        counted = (probe.start_time or 0.0) if probe.container in _MPEG_CONTAINERS else 0.0
-        complete = end - counted >= whole - _may_lack(whole)
+        # recording has hours on; a header's counts from 0, or from a packet
+        # before it (a Matroska copy of what an edit list hid).
+        counted = (probe.start_time or 0.0) if recording else listed.first
+        index = stream["index"]
+        reach = listed.reach.get(index, 0.0)
+        # A stream that starts late is shorter than where it ends.
+        length = reach - max(0.0, listed.starts.get(index, zero) - zero)
         log.info("packager.lengths.looked", rendition=name, seconds=round(got, 3),
-                 said=round(expected, 3), holds=round(held.get(stream["index"], 0.0), 3),
-                 ends=round(end - counted, 3), of=round(whole, 3))
-        if complete:
-            expected = held.get(stream["index"], 0.0)
-            if got >= expected - _may_lack(expected):
+                 said=round(expected, 3), reaches=round(reach, 3),
+                 ends=round(listed.end - counted, 3), of=round(whole, 3))
+        if listed.end - counted >= whole - _may_lack(whole):
+            expected = reach
+            if (got >= length - _may_lack(length)
+                    and (got >= reach - _may_lack(reach)
+                         or _packaged_reach(playlist, got) >= reach - _may_lack(reach))):
                 continue
         _blame("the package is shorter than its source", "", path)
         raise PackageError(f"the package is shorter than its source: {name} holds {got:.1f} s "
-                           f"of {expected:.1f} s")
+                           f"of {expected:.1f} s: {mend}")
 
 
-def _reach(lines: Iterable[str], zero: float, *, recording: bool = False) -> dict[int, float]:
+def _reach(
+    lines: Iterable[str], zero: float, *, recording: bool = False, listed: _Listed | None = None,
+) -> dict[int, float]:
     """Where each stream of a file ends, in seconds of its package, by stream
     index, of ffprobe's listing: the start of its latest packet, counted from
     `zero`. A hole before it counts, as a rendition keeps it.
@@ -5404,7 +5410,8 @@ def _reach(lines: Iterable[str], zero: float, *, recording: bool = False) -> dic
     every other by its own length.
 
     A stream counts from its first key packet; a packet marked to be discarded
-    or as corrupt doesn't count."""
+    or as corrupt doesn't count. `listed` is told where each stream starts and
+    between which times the file's packets lie."""
     parts: dict[int, list[list[float]]] = {}    # [earliest start, latest]
     clock: dict[int, float] = {}                # the decode time before
     keyed: set[int] = set()
@@ -5416,6 +5423,10 @@ def _reach(lines: Iterable[str], zero: float, *, recording: bool = False) -> dic
         if start is None or not said.get("stream_index", "").isdigit():
             continue
         index, flags = int(said["stream_index"]), said.get("flags", "K")
+        if listed is not None:
+            listed.end = max(listed.end, start + (_seconds(said.get("duration_time")) or 0.0))
+            if "D" not in flags:
+                listed.first = min(listed.first, start)
         if "K" in flags:
             keyed.add(index)
         if index not in keyed or "D" in flags or "C" in flags:
@@ -5438,6 +5449,8 @@ def _reach(lines: Iterable[str], zero: float, *, recording: bool = False) -> dic
         led = last - zero if last > zero else last - first if recording else 0.0
         return led + sum(b - a for a, b in later)
 
+    if listed is not None:
+        listed.starts = {index: spans[0][0] for index, spans in parts.items()}
     return {index: length(spans) for index, spans in parts.items()}
 
 
