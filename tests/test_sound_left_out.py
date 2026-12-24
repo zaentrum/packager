@@ -21,13 +21,21 @@ from test_library_real import (
     _share,
     _validate,
 )
-from test_package_real import ITEM, _ffmpeg_major, _master, _package
+from test_package_real import (
+    EXTRA,
+    ITEM,
+    _ExtrasCatalog,
+    _ffmpeg_major,
+    _master,
+    _package,
+    _package_extra,
+)
 from test_short_rendition import _probe, _Run, _stream, run
 
+from packager import extras, worker
 from packager import libv2_records as rec
 from packager import packager as pk
-from packager import worker
-from packager.katalog import ClaimedItem
+from packager.katalog import ClaimedExtra, ClaimedItem
 from packager.renditions import ContractError, resolve_inputs
 
 __all__ = ["run"]          # test_short_rendition's fixture, used by name
@@ -112,6 +120,22 @@ def test_v0_s_sound_has_to_be_the_others(v0: tuple, left_out: tuple) -> None:
     with pytest.raises(pk.PackageError, match=r"v0's sound tracks are not the original's "
                                               r"without those the handoff leaves out"):
         _check(_v0(*v0), original, *left_out)
+
+
+@pytest.mark.parametrize(("carried", "kept", "refused"), [
+    (2, 6, True), (6, 2, True), (6, 6, False),
+    (None, 6, False), (2, None, False), (2, 0, False),          # a count not told
+], ids=["fewer", "more", "as many", "v0 says none", "the original says none", "a count of 0"])
+def test_a_channel_count_both_tell_has_to_match(
+        carried: int | None, kept: int | None, refused: bool) -> None:
+    original, v0 = _sounds("aac", "aac"), _v0("aac")
+    original.audio[1]["channels"], v0.audio[0]["channels"] = kept, carried
+    if not refused:
+        _check(v0, original, 1)
+        return
+    with pytest.raises(pk.PackageError, match=r"v0's sound tracks are not the original's "
+                                              r"without those the handoff leaves out"):
+        _check(v0, original, 1)
 
 
 def test_no_sound_with_a_track_unnamed_is_the_refusal_of_old() -> None:
@@ -235,7 +259,9 @@ def test_without_the_key_a_package_is_as_it_was(
     ((1, 2), [1, 2, 3], r"soundLeftOut names stream 3, no sound track of the original"),
     ((1, 2), "all", r"soundLeftOut is not a list of stream numbers"),
     ((), [1], r"v0's sound tracks are not the original's without those"),
-], ids=["not said", "one of two", "none named", "no such stream", "no list", "still there"])
+    ((2,), [1], r"v0's sound tracks are not the original's without those"),  # 2 channels, not 6
+], ids=["not said", "one of two", "none named", "no such stream", "no list", "still there",
+        "the other is gone"])
 def test_a_package_does_not_lose_sound_unsaid(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, without: tuple, said: object,
         why: str) -> None:
@@ -245,6 +271,49 @@ def test_a_package_does_not_lose_sound_unsaid(
     with pytest.raises((pk.PackageError, ContractError), match=why):
         _package(tmp_path, monkeypatch, src, inbox)
     assert not (tmp_path / "packages" / "movies" / ITEM[:2] / ITEM / "manifest.json").exists()
+
+
+@REAL
+@pytest.mark.parametrize(("without", "said", "status", "tail"), [
+    ((1,), [1], "done", " sound_left_out=stream1"),
+    ((), [1], "failed", "the handoff leaves out (2 against 1): package the extra again "
+                        "(packageExtra)"),
+    ((), "all", "failed", 'soundLeftOut is not a list of stream numbers ("all"): package the '
+                          "extra again (packageExtra)"),
+], ids=["left out", "still there", "no list"])
+def test_an_extra_s_handoff_is_held_like_a_title_s(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, without: tuple, said: object,
+        status: str, tail: str) -> None:
+    src = _original(tmp_path / "film.mkv")
+    monkeypatch.setattr(pk, "PACKAGES_ROOT", tmp_path / "packages")
+    work = tmp_path / "packages" / "_inbox"
+    _encode(src, work / f"extra-{EXTRA}", *without, soundLeftOut=said)
+    monkeypatch.setattr(extras, "_INBOX_ROOT", work)
+    catalog = _ExtrasCatalog(ClaimedExtra(id=EXTRA, parent_id=ITEM, kind="trailer",
+                                          title="Trailer", path=str(src), state="transcoded"))
+    _package_extra(catalog)
+    got, more = catalog.steps[-1]
+    assert got == status, catalog.steps
+    assert str(more.get("details") or more.get("error")).endswith(tail), more
+
+
+@REAL
+def test_a_subtitle_has_the_catalog_s_language_when_sound_is_left_out(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The catalog counts the original's subtitle tracks; v0 lacks the first
+    of them here, and a sound track."""
+    sound = _original(tmp_path / "sound.mkv")
+    text = tmp_path / "text.srt"
+    text.write_text("1\n00:00:01,000 --> 00:00:02,000\nHello.\n")
+    src = tmp_path / "film.mkv"
+    _ff("-i", str(sound), "-i", str(text), "-i", str(text), "-map", "0", "-map", "1",
+        "-map", "2", "-c", "copy", "-c:s:0", "ass", "-c:s:1", "srt",
+        "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=ger", str(src))
+    inbox = _encode(src, tmp_path / "inbox", 1, 3, soundLeftOut=[1])
+    manifest, _root = _package(
+        tmp_path, monkeypatch, src, inbox, surround_codec="off",
+        item={"track_languages": [{"kind": "subtitle", "ordinal": 1, "language": "fre"}]})
+    assert [s["language"] for s in manifest["subtitles"]] == ["fre"]
 
 
 def _library_run(tmp_path: Path, src: Path, without: tuple, left_out: list,
@@ -264,6 +333,8 @@ def _library_run(tmp_path: Path, src: Path, without: tuple, left_out: list,
     worker._process_one(ClaimedItem.from_json(record), catalog,  # type: ignore[arg-type]
                         pk.PackageOptions(surround_codec="eac3", hls_subtitles=True))
     assert [s for s, _ in catalog.written] == ["in_progress", "done"], catalog.written
+    named = ",".join(f"stream{i}" for i in left_out)
+    assert catalog.written[-1][1]["details"].endswith(f" sound_left_out={named}")
     vdir = Path(record["library"]["build"]["versionDir"])
     source = json.loads((Path(record["library"]["source"]["recordDir"]) / "source.json")
                         .read_text())
