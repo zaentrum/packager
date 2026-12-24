@@ -28,7 +28,8 @@ time it calls `ffmpeg`, `ffprobe`, shaka-packager's `packager` and, for a VobSub
 image, `python:3.11-slim` with Debian's mkvtoolnix, shaka-packager v3.4.2 and the transcoder's
 static ffmpeg 7.1.5 (each by address and sha256, `Dockerfile`; the build fails unless `ffmpeg`
 and `ffprobe` are 7.1), which `image.yml` pushes on `main`, on a tag and when started by hand,
-after the tests pass in it:
+after the tests pass in it. Runs of one ref take turns and none is cancelled; `:latest` moves
+only for `main`'s newest commit, so another branch started by hand publishes `:<commit>` alone:
 
 ```sh
 docker build -t zaentrum/packager .

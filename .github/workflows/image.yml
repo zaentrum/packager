@@ -11,6 +11,13 @@ permissions:
   # id-token: the workflow's own identity, which signs what it builds:
   # there is no key to keep.
   id-token: write
+# One run at a time for a ref: main's runs push in turn, and a release tag has
+# a group of its own, which main's runs never hold up. No run is cancelled, the
+# ones waiting neither (queue: max), so that every commit of main gets its image.
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
 jobs:
   image:
     runs-on: ubuntu-latest
@@ -26,9 +33,11 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # main publishes :latest and :<commit>. A release tag publishes :vX.Y.Z
-      # and :X.Y (no :X.Y for a pre-release such as v1.2.0-rc.1), and leaves
-      # :latest where main put it.
+      # main publishes :<commit>, and :latest while the commit is still main's
+      # newest: runs are not promised their turn in the commits' order, and an
+      # old run can be run again. Another branch, started by hand, publishes
+      # :<commit> alone. A release tag publishes :vX.Y.Z and :X.Y (no :X.Y for
+      # a pre-release such as v1.2.0-rc.1), and leaves :latest where main put it.
       - name: Tags
         id: tags
         env:
@@ -41,7 +50,13 @@ jobs:
               *) v="${GITHUB_REF_NAME#v}"; tags="$tags,$IMAGE:${v%.*}" ;;
             esac
           else
-            tags="$IMAGE:latest,$IMAGE:$GITHUB_SHA"
+            tags="$IMAGE:$GITHUB_SHA"
+            if [ "$GITHUB_REF" = refs/heads/main ]; then
+              head="$(git ls-remote --exit-code origin refs/heads/main)"
+              if [ "${head%%[[:space:]]*}" = "$GITHUB_SHA" ]; then
+                tags="$IMAGE:latest,$tags"
+              fi
+            fi
           fi
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
