@@ -22,6 +22,8 @@ from . import hls
 # What shaka's durations may be off before they are written again: less than
 # any rendition may lack of its source (_SHORT_SECONDS).
 _OFF_SECONDS = 0.5
+# The I-frame playlist a video playlist has beside it.
+IFRAMES = "iframes.m3u8"
 
 
 def _children(data: bytes, start: int, end: int) -> Iterator[tuple[bytes, int, int]]:
@@ -156,6 +158,14 @@ def retime(playlist: Path) -> bool:
         said += float(lines[i].split(":", 1)[1].split(",", 1)[0])
     if max(off, abs(said - (starts[-1] - starts[0]))) <= _OFF_SECONDS:
         return False
+    _write(playlist, lines, lasts)
+    _retime_key_pictures(playlist.with_name(IFRAMES), playlist, lasts)
+    return True
+
+
+def _write(playlist: Path, lines: list[str], lasts: list[float]) -> None:
+    """A playlist's lines with these durations, in their order."""
+    at = [i for i, line in enumerate(lines) if line.startswith("#EXTINF:")]
     for i, seconds in zip(at, lasts, strict=True):
         lines[i] = f"#EXTINF:{seconds:.3f},"
     # No segment may be longer than the target duration says (RFC 8216).
@@ -164,4 +174,20 @@ def retime(playlist: Path) -> bool:
             target = max(int(line.split(":", 1)[1]), math.ceil(max(lasts) - 0.001))
             lines[i] = f"#EXT-X-TARGETDURATION:{target}"
     playlist.write_text("\n".join(lines) + "\n")
-    return True
+
+
+def _retime_key_pictures(iframes: Path, playlist: Path, lasts: list[float]) -> None:
+    """Give the I-frame playlist beside a video playlist the same durations:
+    shaka lists one key picture for each segment, the one it begins with, and
+    a player takes it to last as long as the segment. One that lists anything
+    else is left as it is."""
+    try:
+        lines = iframes.read_text().splitlines()
+    except FileNotFoundError:
+        return
+    if _listed_files(lines) == _listed_files(playlist.read_text().splitlines()):
+        _write(iframes, lines, lasts)
+
+
+def _listed_files(lines: list[str]) -> list[str]:
+    return [line for line in lines if line and not line.startswith("#")]
