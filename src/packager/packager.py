@@ -916,8 +916,8 @@ def build_package(
     # audio — it only packages — and doesn't read MKV for HEVC/H.264.
     # Subtitles are extracted next to the package.
     # v0 as a cut MP4: what its copy needs for the pictures hidden at its start.
-    hidden_start = _hidden_start(src, probe, _zero_of(
-        inputs.primary.timeline, inputs.timestamp_offset, probe))
+    zero = _zero_of(inputs.primary.timeline, inputs.timestamp_offset, probe)
+    hidden_start = _hidden_start(src, probe, zero)
     if hidden_start:
         log.info("packager.hidden_start", path=str(src))
     with tempfile.TemporaryDirectory(prefix=f"pkg-{item_id}-") as tmp:
@@ -987,6 +987,8 @@ def build_package(
         _check_lengths(stage / "hls", _as_packaged(videos, [*audio_meta, *surround_meta],
                                                    inputs.timestamp_offset),
                        Path(source_path), remedy)
+        if hidden_start:
+            _check_not_longer(stage / "hls" / inputs.primary.id / "playlist.m3u8", probe, zero)
         unread = _check_against_original(
             stage / "hls", videos, [*audio_meta, *surround_meta], inputs, Path(source_path),
             remedy)
@@ -2720,11 +2722,23 @@ def _hevc_input(path: Path, stream_index: int | None, container: str, tmpdir: Pa
 _TICKS = 90000      # a second of the copy has at least this many
 
 
+def _setts_prescales() -> bool:
+    """Whether this ffmpeg's setts filter has `prescale`. From ffmpeg 8.1 on it
+    brings what its expressions give over to the output's time base, unless
+    they are told to work in that one (prescale); before, they read the
+    source's times and give the output's."""
+    return "-prescale" in run_tool(
+        ["ffmpeg", "-hide_banner", "-h", "bsf=setts"], capture_output=True, check=True, text=True,
+        errors="replace", stdin=subprocess.DEVNULL, timeout=60).stdout
+
+
 def _hidden_start(path: Path, probe: _Probe, zero: float) -> str:
     """The bitstream filter (_squeeze) a copy of the picture of the file at
-    `path` needs, "" for none: it needs one where its first picture is one the
-    file's edit list hides, before `zero` (_zero_of), and is presented later than
-    it is decoded.
+    `path` needs, "" for none: it needs one where its first picture is a key
+    picture the file's edit list hides, before `zero` (_zero_of), and is
+    presented later than it is decoded. A file that begins with no key picture
+    is copied as ever: ffmpeg's copy leaves out what comes before the first key
+    picture, before any filter sees it.
 
     Such a file is packaged only where what its edit list hides of the picture
     is all before what it shows, as a cut at its start leaves it: a picture
@@ -2744,19 +2758,23 @@ def _hidden_start(path: Path, probe: _Probe, zero: float) -> str:
     listed = _by_tool(what, path, _in_time(what, path, first))
     said = dict(part.split("=", 1) for part in listed.partition("\n")[0].split("|") if "=" in part)
     shown, decoded = _seconds(said.get("pts_time")), _seconds(said.get("dts_time"))
-    if not ("D" in said.get("flags", "") and shown is not None and decoded is not None
-            and shown < zero and shown != decoded):
+    if not ({"D"} <= set(said.get("flags", "")) and shown is not None
+            and decoded is not None and shown < zero and shown != decoded):
         return ""
     tick = Fraction(str(probe.video.get("time_base")))
-    return _source_packets(path, zero, partial(_squeeze, probe.video_index, tick))
+    return _source_packets(path, zero, partial(
+        _squeeze, probe.video_index, tick, prescale=_setts_prescales()))
 
 
-def _squeeze(index: int, tick: Fraction, lines: Iterable[str], _zero: float) -> str:
+def _squeeze(
+    index: int, tick: Fraction, lines: Iterable[str], _zero: float, *, prescale: bool = False,
+) -> str:
     """The setts filter for stream `index`, its times in ticks of `tick`
     seconds, by ffprobe's listing of the file's packets (_source_packets): the
     pictures it marks as discarded get one tick each of the copy's finer time
     base, in the order they are presented in, and the first one shown follows
-    them. PackageError where one of them is presented after a shown picture."""
+    them. PackageError where one of them is presented after a shown picture.
+    `prescale`: the expressions work in the copy's time base (_setts_prescales)."""
     # (presented, decoded, hidden) of every picture decoded before the first
     # shown one is presented: no hidden picture can come later.
     head: list[tuple[int, int, bool]] = []
@@ -2792,7 +2810,7 @@ def _squeeze(index: int, tick: Fraction, lines: Iterable[str], _zero: float) -> 
     # The hidden pictures' ticks must end before the second shown picture, and
     # their decode times lie before the next picture's, which must be no later
     # than the first shown one is presented (as it is wherever decode times
-    # follow the times presented at).
+    # follow the times presented at, and where there is such a picture).
     resume = head[last + 1][1]
     if count >= step * finer or resume > shown_from:
         raise PackageError(
@@ -2802,21 +2820,25 @@ def _squeeze(index: int, tick: Fraction, lines: Iterable[str], _zero: float) -> 
     # shown one among them keeps its own.
     kept = "".join(f"-lte(N,{i})*{(head[i + 1][1] - head[i][1]) * finer - 1}"
                    for i in range(last + 1) if not head[i][2])
+    # The expressions read the source's times and give the copy's ticks; where
+    # they are prescaled they read the copy's ticks too.
+    read, given = (finer, 1) if prescale else (1, finer)
     since = "PTS-STARTPTS"
-    start = f"(STARTPTS+{span})*{finer}"
+    start = f"(STARTPTS+{span * read})*{given}"
     # The key picture first: a picture presented before it in the file (a
     # leading one, of an open group, which no later picture refers to) takes a
     # tick after it. A player that plays through media source extensions drops
     # a group whose key picture is not presented first.
-    place = (f"round(({since})/{step})"
+    place = (f"round(({since})/{step * read})"
              f"+if(lt({since},0),{1 - lowest},gt({since},0)*{-lowest})")
     expressions = {
+        **({"prescale": "1"} if prescale else {}),
         "time_base": str(tick / finer),
-        "pts": (f"if(lt({since},{span}),{start}+{place},"
-                f"if(lt({since},{span + 1}),{start}+{count},PTS*{finer}))"),
-        "dts": (f"if(lt(N,{last + 1}),(STARTDTS+{resume - first_dts})*{finer}"
-                f"-({last + 1}-N){kept},DTS*{finer})"),
-        "duration": f"DURATION*{finer}",
+        "pts": (f"if(lt({since},{span * read}),{start}+{place},"
+                f"if(lt({since},{span * read + 1}),{start}+{count},PTS*{given}))"),
+        "dts": (f"if(lt(N,{last + 1}),(STARTDTS+{(resume - first_dts) * read})*{given}"
+                f"-({last + 1}-N){kept},DTS*{given})"),
+        "duration": f"DURATION*{given}",
     }
     return "setts=" + ":".join(f"{name}={value}".replace(",", "\\,")
                                for name, value in expressions.items())
@@ -5670,6 +5692,22 @@ def _check_lengths(
         _blame("the package is shorter than its source", "", path)
         raise PackageError(f"the package is shorter than its source: {name} holds {got:.1f} s "
                            f"of {expected:.1f} s: {mend}")
+
+
+def _check_not_longer(playlist: Path, probe: _Probe, zero: float) -> None:
+    """A copy whose times were written again (_squeeze) is not done where it
+    is longer than its source: a filter that counts them otherwise than meant
+    stretches it, every tool ends well, and _check_lengths sees only a package
+    that is short. PackageError."""
+    said = _said_seconds(probe, probe.video)
+    if said is None:
+        return
+    expected = said - max(0.0, zero - (_seconds(probe.video.get("start_time")) or 0.0))
+    got = hls.playlist_stats(playlist).duration
+    if got > expected + _may_lack(said):
+        raise PackageError(
+            f"the package is longer than its source: {playlist.parent.name} holds {got:.1f} s of "
+            f"{expected:.1f} s: check or replace the original, or convert it")
 
 
 def _check_whole(original: Path, files: list[Path], remedy: str) -> None:
