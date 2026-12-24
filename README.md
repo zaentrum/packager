@@ -406,37 +406,62 @@ versions and extras alike:
 | Rendition | Held against |
 |---|---|
 | v0 in a file of its own, and its sound, stereo and 5.1 | the original: picture with picture, each sound track with its own |
-| a lower rung | v0; one that is shorter than v0 passes where it holds the original's picture |
+| a lower rung | v0, whatever the original holds |
 
 The original's length is the one the stream says itself, else
 `renditions.json`'s `source.durationMs`, else the file's by a probe. That
 length may be the sound's, a subtitle's or wrong, so a rendition that is
-shorter by more than the measure above is then held against what the
-original's packets cover: from the first key frame to the start of the last
-packet, a hole of more than half a second not counted, nor a packet marked to
-be discarded (what an edit list cuts off) or corrupt. The original is read
-once more for that, and always for an MPEG stream (`.ts`, `.mpg`), which
-gives no length of its own. A rendition that holds less fails the step:
-`the package is shorter than its source: v0 holds 1800.0 s of 5400.0 s:
+shorter by more than the measure above is then held against where the
+original's packets end: the start of the stream's last one, a packet marked to
+be discarded (what an edit list cuts off) or corrupt not counted. A hole before
+it counts, as a rendition keeps it; in an MPEG stream (`.ts`, `.mpg`) a gap of
+more than 10 s does not, as ffmpeg closes it. The original is read once more
+for that, and always for an MPEG stream, which gives no length of its own. A
+rendition ends where its playlist says, or with its latest packet where that is
+later (a playlist may say less than its segments hold).
+
+A rendition that ends before that is not refused yet: the original is decoded
+from where it ends, until one picture, or some sound, comes out (a recording
+from its start, as the transcoder reads it).
+
+| The decode | Then |
+|---|---|
+| gives something | the step fails |
+| gives nothing: the file ends there | the package is done and says so (below) |
+| fails on the file | the step fails, saying that the original can't be read there |
+| fails by the storage, or runs over an hour (as the probe or the listing may) | waited for and tried again; a time-out fails the title after so long: check the original and its storage, then package it again |
+
+Where the packets can't be listed (a damaged file), the decode alone tells.
+
+The failed step names the rendition, its height or its sound's language, and
+both lengths:
+`the package is shorter than its source: v0 (1080p) holds 1800.0 s of 5400.0 s:
 re-encode it` (for an extra `…: package the extra again (packageExtra)`). The
 packager can't ask for a new transcode, so the item's `re-encode` action, or
 the extra's `packageExtra`, is what gets one; the handoff stays until then, and
-the catalog's retries of `package` meet the same one.
+the catalog's retries of `package` meet the same one. A v0 without any sound,
+of an original that has some, fails the step too: `renditions.json` has no way
+to say that it was left out.
+
+**A package that is done without the end.** Where the original's packets go on
+and nothing decodes from them, another encode would give the same, so the
+package is made of what there is. The log says
+`packager.lengths.unreadable_end`, the step's details `end_missing=`, and a
+library's `package.json` lists it in `fidelity.losses` (`lossless` false). The
+catalog's deletion gate does not read that list: keep such an original.
 
 Where nothing can tell, the package is done and the log says why
-(`packager.lengths.unchecked`): the original is not there or can't be probed or
-listed, its packets give no length (nor times that follow each other), or v0
-has another number of sound tracks. A lower rung shorter than a v0 in a file of
-its own fails all the same. Not found by this:
+(`packager.lengths.unchecked`): the original is not there or can't be probed,
+or v0 has another number of sound tracks. A lower rung shorter than v0 fails
+all the same. Not found by this:
 
 - an original that is itself cut short: the package holds all the file does
   (one played as it is fails, as above);
-- an end that is missing from an original whose header gives too short a
-  length, or from a recording whose clock began again over the same times;
+- an end that is missing from a file whose packets can't be listed and whose
+  header gives too short a length, or from a recording whose clock began again
+  over the same times;
 - up to 1 s (0.02 %) at the end, and before that the original's last picture,
   however long it is held;
-- what the original's packets give no length for: a picture that changes
-  rarely in a file that says no length for each;
 - a middle that is missing while the end is there: a rendition keeps its
   times across the hole, and is as long as before.
 
@@ -445,6 +470,7 @@ something:
 
 | Field | Value |
 |---|---|
+| `end_missing=` | the renditions that lack the original's end, which can't be decoded: `v0:5390.0/5400.0s` |
 | `hdr10=` | `partial`: the original wasn't there, and v0 doesn't have both kinds |
 | `fonts_left_out=` | the attachments' file names (`streamN` without one), or `unread`: they couldn't be listed |
 | `subs_left_out=` | subtitle file names, and embedded tracks by their ids (`sub2`; `sub2.ass`: the styled original alone) |

@@ -257,6 +257,9 @@ def package_record(
         created_at=now, peak_bandwidth_bps=peak_bandwidth_bps, sidecars=sidecars)
     for note in notes:
         log.info("packager.library.package_note", package_id=package_id, note=note)
+    if built.losses:                      # what no comparison of essences shows
+        doc["fidelity"]["losses"] += built.losses
+        doc["fidelity"]["lossless"] = False
     return doc
 
 
