@@ -279,10 +279,26 @@ def _streams_of(package: dict) -> list[tuple]:
             for a in [*ren["audio"], *ren.get("audioSurround", [])]]
 
 
+def _tracks_lost(vdir: Path) -> set[str]:
+    """The sound tracks the whole deletion gate names as lost by deleting the
+    original of one run's version."""
+    [source] = (vdir.parent.parent / "sources").iterdir()
+    package = json.loads((vdir / "package.json").read_text())
+    standing = rec.package_standing(
+        package, (vdir / ".complete").read_text(), rec.sha_file(str(vdir / "package.json")),
+        rec.sha_file(str(vdir / "checksums.sha256")))
+    gate = rec.version_gate(
+        json.loads((vdir / "version.json").read_text()),
+        [json.loads((source / "source.json").read_text())], package, standing, [package],
+        [json.loads((source / "ffprobe.json").read_text())])
+    return {key for key in gate if key.startswith("audioTrack:")}
+
+
 @REAL
 def test_the_record_names_the_kept_track_s_own_stream(tmp_path: Path) -> None:
     src = _original(tmp_path / "clip" / "incoming" / "Clip (2024)" / "Clip (2024).mkv")
-    source, package, _vdir = _library_run(tmp_path, src, (1,), [1], LANGUAGES)
+    source, package, vdir = _library_run(tmp_path, src, (1,), [1], LANGUAGES)
+    assert "audioTrack:1" in _tracks_lost(vdir)
     assert _streams_of(package) == [("spa", "Main mix", "main", 2, 6)] * 2
     assert package["fidelity"]["droppedSourceStreams"] == [1]
     assert package["fidelity"]["lossless"] is False
@@ -301,9 +317,10 @@ def test_a_track_left_out_beside_one_like_it_has_no_rendition(tmp_path: Path) ->
     that no rendition is of the left-out stream."""
     src = _original(tmp_path / "clip" / "incoming" / "Clip (2024)" / "Clip (2024).mkv",
                     first="ger", second="ger", channels=2, described=False)
-    source, package, _vdir = _library_run(tmp_path, src, (1,), [1])
+    source, package, vdir = _library_run(tmp_path, src, (1,), [1])
     for key in ("audioLanguages", "maxAudioChannels"):
         assert package["essence"][key] == source["essence"][key], key
+    assert _tracks_lost(vdir) == {"audioTrack:1"}
     assert {a[3] for a in _streams_of(package)} == {2}
     assert package["fidelity"]["droppedSourceStreams"] == [1]
 
@@ -324,3 +341,4 @@ def test_a_package_without_sound_of_a_title_left_without(tmp_path: Path) -> None
     assert source["essence"]["maxAudioChannels"] == 6
     assert not package["essence"].get("audioLanguages")
     assert not package["essence"].get("maxAudioChannels")
+    assert _tracks_lost(vdir) == {"audioTrack:1", "audioTrack:2"}
