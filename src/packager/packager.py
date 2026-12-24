@@ -73,6 +73,7 @@ import unicodedata
 import zlib
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from fractions import Fraction
@@ -458,6 +459,11 @@ class PackageError(RuntimeError):
     .failed so operators can see what went wrong."""
 
 
+class TitleGone(Exception):
+    """The title was removed while its run worked: the catalog knows it no
+    longer, and nothing the run built is put in place. No failure."""
+
+
 # What a package lacks that its title has, under the names a done step's
 # details give them, in their order; a file's name may hold anything, so the
 # names come last.
@@ -614,6 +620,7 @@ def package_item(
     stereo: StereoLoudness | None = None,
     missing: list[str] | None = None,
     lacks: dict[str, list[str]] | None = None,
+    gone: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     """Package one item synchronously. Returns the written manifest; a
     `stereo` given is set to what the stereo loudness did (StereoLoudness),
@@ -677,7 +684,12 @@ def package_item(
 
     manifest_extra adds keys to the manifest's top level, as they are:
     an extra's `parentId` and `extraKind`. It never replaces a key the
-    packager writes; one that would fails the run (PackageError)."""
+    packager writes; one that would fails the run (PackageError).
+
+    `gone`, asked right before the package is swapped in, is whether the
+    title was removed meanwhile: then nothing is put in place, the staging
+    folder goes, and the item folder too where this run made it and it is
+    empty (TitleGone)."""
     options = options or PackageOptions()
     inputs = _inputs_of(source_path, inputs)
 
@@ -689,7 +701,9 @@ def package_item(
     sub_files = [_looked_at(f)
                  for f in _subtitle_files(subtitle_files, Path(source_path), outside=outside)]
 
+    made = False
     try:
+        made = not os.path.lexists(out_root)
         _open_staging(out_root, options.old_package_grace_seconds)
         built = build_package(
             item_id, source_path, item_type, stage, inputs=inputs, options=options,
@@ -707,6 +721,8 @@ def package_item(
         # beside it for the grace period, for the requests that started on
         # it, then removed.
         _verify_staged(stage)
+        if gone():
+            raise TitleGone(item_id)
         replaced = _swap_in(out_root, stage)
         if stereo is not None and built.stereo is not None:
             vars(stereo).update(vars(built.stereo))
@@ -719,6 +735,12 @@ def package_item(
         _remove_after(replaced, options.old_package_grace_seconds)
         return manifest
 
+    except TitleGone:       # only what this run made goes
+        shutil.rmtree(stage, ignore_errors=True)
+        if made:
+            with suppress(OSError):      # it holds something: not this run's
+                out_root.rmdir()
+        raise
     except NotReady:        # a wait is no failure: only the staging folder goes
         shutil.rmtree(stage, ignore_errors=True)
         raise

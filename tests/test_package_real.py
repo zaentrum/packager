@@ -537,6 +537,9 @@ def test_worker_consumes_the_handoff(tmp_path: Path, monkeypatch, handoff) -> No
             self.steps.append((status, kw))
             return True
 
+        def title_gone(self, _id: str) -> bool:
+            return False
+
         def packaging_complete(self, _id: str, manifest: dict) -> Handover:
             self.manifests.append(manifest)
             return Handover(True, 200, {}, None)
@@ -828,6 +831,9 @@ class _ExtrasCatalog:
     def upsert_extra_step(self, _id: str, status: str, **kw: object) -> bool:
         self.steps.append((status, kw))
         return True
+
+    def extra_gone(self, _id: str) -> bool:
+        return False
 
     def extra_packaging_complete(self, _id: str, manifest: dict) -> Handover:
         self.packages.append(manifest)

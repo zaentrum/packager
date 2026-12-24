@@ -98,6 +98,7 @@ from .packager import (
     PackageError,
     PackageOptions,
     StereoLoudness,
+    TitleGone,
     _blame,
     _looked_at,
     _looked_twice,
@@ -145,11 +146,6 @@ _RECORDS = frozenset({VERSION_RECORD, *CHAIN})
 # A package's subtitle folder, where the catalog also puts the subtitles it
 # attaches to a version.
 SUBS = "subs"
-
-
-class TitleGone(Exception):
-    """The title was removed while its run worked: the catalog knows it no
-    longer, and nothing of it goes into the record."""
 
 
 def utc_now() -> str:
@@ -602,8 +598,9 @@ def package_version(
     handoff_id, which the staging folder keeps (run_of). An add puts the package
     into the version folder there already (_add_package); a takein is
     never packaged (take_in). `gone`, asked right before the run puts the
-    first thing into the record, is whether the title was removed
-    meanwhile: then nothing is put there (TitleGone). The record's subtitle
+    first thing into the record (for an add, the package), is whether the
+    title was removed meanwhile: then nothing is put there and the staging
+    folder goes (TitleGone). The record's subtitle
     files are looked at once, before anything is made (packager._looked_at),
     and a source record in place without the copy of one is completed."""
     lib = _library(item)
@@ -1195,7 +1192,7 @@ def _add_package(
     if COMPLETE in parts:
         return _version_there(item, _for_a_finished_version(item, lib))
     if parts:
-        return _complete_add(item, lib, _for_a_finished_version(item, lib), version, parts)
+        return _complete_add(item, lib, _for_a_finished_version(item, lib), version, parts, gone)
     files = look()
     original = Path(item.path)
     _check_original(original, lib.source.size_bytes, lib.source.qh1, "the original")
@@ -1369,7 +1366,7 @@ def _add_into(vstage: Path, vdir: Path, version: bytes, names: list[str]) -> Non
 
 def _complete_add(
     item: ClaimedItem, lib: ItemLibrary, files: list[_SubtitleFile], version: bytes,
-    parts: list[str],
+    parts: list[str], gone: Callable[[], bool],
 ) -> Placed:
     """Complete an add that died between its renames: the rest of its
     package renamed from its staging folder into the version folder, once
@@ -1377,7 +1374,9 @@ def _complete_add(
     the subtitles, which an add puts into a subs/ there already one by one
     and which the two then hold none of by the same name, its chain among
     them, and the staged copy of version.json the version folder's own —
-    and the chain then holds. Else the run fails, and nothing is moved."""
+    and the chain then holds. Else the run fails, and nothing is moved. For
+    a title `gone` meanwhile the rest is removed with its staging folder,
+    and the version folder is left as it is (TitleGone)."""
     vid = lib.build.version_id
     vdir = Path(lib.build.version_dir)
     vstage = Path(lib.build.staging_dir) / "version"
@@ -1400,6 +1399,9 @@ def _complete_add(
             f"written over")
     log.warning("packager.library.add_completing", item_id=item.id, version_id=vid,
                 there=parts, rest=rest)
+    if gone():
+        remove_staging(Path(lib.build.staging_dir))
+        raise TitleGone(item.id)
     _add_into(vstage, vdir, version, rest)
     return _version_there(item, files)
 
@@ -1877,6 +1879,7 @@ def package_extra(
     extra: ClaimedExtra, inputs: PackageInputs, *, options: PackageOptions,
     language_whitelist: list[str] | None = None, keep_original_if_single: bool = True,
     track_languages: list[dict[str, Any]] | None = None, handoff: str | None = None,
+    gone: Callable[[], bool] = lambda: False,
 ) -> Placed:
     """Package an extra whose worker record carries a library block into
     its title's extras/<extraId>/ (contract section 6), as a version is:
@@ -1884,7 +1887,10 @@ def package_extra(
     and renamed into place in one step. It keeps no original: extra.json
     names the file it was made from in packagedFrom. A folder there already
     and whole is reported again; one that isn't fails the run. `handoff` is
-    the inputs' handoff_id, which the staging folder keeps (run_of)."""
+    the inputs' handoff_id, which the staging folder keeps (run_of). `gone`,
+    asked right before the rename, is whether the extra was removed
+    meanwhile: then nothing is put there and the staging folder goes
+    (TitleGone)."""
     lib = _extra_library(extra)
     xdir, staging = Path(lib.extra_dir), Path(lib.staging_dir)
     if os.path.lexists(xdir):
@@ -1919,6 +1925,8 @@ def package_extra(
         if problem is not None:
             raise PackageError(f"the staged extra is not whole: {problem}")
         note_missing(staging, built.missing, built.lacks)
+        if gone():
+            raise TitleGone(extra.id)
         if not place(xstage, xdir):
             note_missing(staging, None)       # another run's extra
             return _extra_there(extra)

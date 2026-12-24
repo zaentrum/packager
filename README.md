@@ -85,17 +85,31 @@ the table above.
 The step that fails is the job's own, `package` or `takein`, and never one
 that is finished already. No end but a recorded `done` deletes a handoff,
 so a retry finds it. `in_progress` is a sign of life, not a result: it is
-sent when a run begins, once more before a title's library run writes into
-the record, and while the packager can't work
-([below](#when-the-packager-cant-work)).
+sent when a run begins, once more before a run puts what it built in place,
+and while the packager can't work ([below](#when-the-packager-cant-work)).
 
-Its one answer that counts is for a title removed meanwhile: a 404
-`no such item` ends the run, with nothing written, the message done and
-`packager.item.gone` in the log. A run that writes into the library asks
-again right before the first thing goes into it (for an `add`, the package):
-told then that the title is gone, that run makes no folder for it, and its
-original stays where it is. An extra's run neither looks at the answer nor
-asks a second time. Any other answer, and none, ends no run.
+Its one answer that counts is for a title removed meanwhile: a 404 in the
+catalog's own words that names it, `no such item: <id>`, or for an extra
+`no such extra: <id>`. A title's run that meets it as it begins ends there,
+with nothing written (an extra's run does not look at that first answer).
+Every run asks once more right before it puts what it built in place: before
+the swap into the package store; on library v2 before the first thing goes
+into the record (for an `add`, the package), and for an extra before its
+rename.
+
+| The answer then | The run |
+| --- | --- |
+| 2xx | puts it in place |
+| 404 `no such item: <id>`, `no such extra: <id>` | removes what it built; the event is acked, `packager.item.gone` or `packager.extra.gone` in the log |
+| no answer, no token, 401, 403, 408, 429, 5xx, a 404 in other words | keeps what it built, waits and asks again every 30 seconds, without end (`packager.catalog.unavailable`) |
+| 500, or an answer that can't be decoded | the same for five minutes in all, then puts it in place; the handover meets the same, as above |
+| another 4xx | puts it in place: the handover and the step decide |
+
+A run whose title is gone removes its staging folder, and in the package store
+the title's folder where this run made it and it holds nothing. The original,
+the handoff and whatever was in place before stay: removing them is the
+catalog's. A packager stopped while it waits puts nothing in place, and the
+event is taken up again.
 
 A `failed` that meets a 500 for five minutes is followed by an
 `in_progress` whose details say that the failure was not recorded. Once the

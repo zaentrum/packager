@@ -89,6 +89,7 @@ from .worker import (
     _source_block,
     _with_settings,
     own_failure,
+    removed_meanwhile,
     reported,
 )
 
@@ -167,6 +168,18 @@ def _extra_result(
         return False
 
     return Result(hand_over=hand_over, refused=refused, done=done, finish=finish)
+
+
+def _removed(extra_id: str) -> None:
+    """A run of an extra the catalog no longer knows ends here: nothing is put
+    in place for it, and its message is done."""
+    log.warning("packager.extra.gone", extra_id=extra_id)
+
+
+def _gone_asked(extra_id: str, client: KatalogClient) -> Callable[[], bool]:
+    """worker.removed_meanwhile for a run of an extra."""
+    return lambda: removed_meanwhile(lambda: client.extra_gone(extra_id), client,
+                                     "packager.extra", extra_id=extra_id)
 
 
 def _text(value: object) -> str | None:
@@ -280,7 +293,11 @@ def _package_one_extra(
             stereo=stereo,
             missing=missing,
             lacks=lacks,
+            gone=_gone_asked(extra.id, client),
         )
+    except library.TitleGone:
+        _removed(extra.id)
+        return
     except NotReady:            # a file that can't be read (yet)
         raise
     except Exception as e:
@@ -375,7 +392,11 @@ def _process_extra_library(
         placed = library.package_extra(
             extra, inputs, options=_with_settings(options, settings),
             language_whitelist=language_whitelist, keep_original_if_single=keep_original,
-            track_languages=_track_languages(extra), handoff=handoff)
+            track_languages=_track_languages(extra), handoff=handoff,
+            gone=_gone_asked(extra.id, client))
+    except library.TitleGone:
+        _removed(extra.id)
+        return
     except NotReady:
         raise
     except Exception as e:
@@ -470,6 +491,7 @@ def run_extras_worker(
         security_protocol=security_protocol,
     )
     consumer.subscribe([consume_topic])
+    client.pause = stop.wait
     log.info(
         "packager.extra.consumer.start",
         brokers=brokers,

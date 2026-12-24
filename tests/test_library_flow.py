@@ -241,6 +241,9 @@ class Catalog:
     def title_gone(self, _id: str, **_kw: object) -> bool:
         return False
 
+    def extra_gone(self, _id: str) -> bool:
+        return False
+
     def packaging_complete(self, *_a) -> None:
         raise AssertionError("a v2 record is never handed over as a legacy manifest")
 

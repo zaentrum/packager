@@ -115,6 +115,9 @@ class Catalog:
     def title_gone(self, _id: str, **_kw: object) -> bool:
         return False
 
+    def extra_gone(self, _id: str) -> bool:
+        return False
+
     def packaging_complete_v2(self, _id: str, payload: dict) -> Handover:
         self.handovers.append(payload)
         return Handover(True, 200, {"current": True}, None)

@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -528,14 +529,15 @@ def _refuses(code: int) -> bool:
     return 400 <= code < 500 and code not in AWAY_STATUSES
 
 
-def _knows_no_item(resp: httpx.Response) -> bool:
-    """Whether an answer says the catalog knows no such title, in its own
-    words ("no such item: <id>"). A 404 with other words, or none, says no
-    such thing: a proxy answers so too, or a wrong address."""
+def _says_gone(resp: httpx.Response, words: str) -> bool:
+    """Whether an answer says the catalog knows the title, or the extra, no
+    longer: a 404 in its own `words`, which name it ("no such item: <id>",
+    "no such extra: <id>"). A 404 with other words, or none, says no such
+    thing: a proxy answers so too, or a wrong address."""
     if resp.status_code != 404:
         return False
     try:
-        return str(resp.json()["error"]).startswith("no such item")
+        return resp.json()["error"] == words
     except (ValueError, KeyError, TypeError):
         return False
 
@@ -642,6 +644,9 @@ class KatalogClient:
         self._package_timeout = httpx.Timeout(timeout_seconds, read=PACKAGING_COMPLETE_SECONDS)
         self._token: str | None = None
         self._token_expires_at: float = 0.0
+        # How a run waits for the catalog while it holds what it built; True
+        # once the packager stops. Its loop's stop signal's (worker, extras).
+        self.pause: Callable[[float], bool] = threading.Event().wait
 
     def close(self) -> None:
         self._http.close()
@@ -775,9 +780,36 @@ class KatalogClient:
                               "package.step", item_id=item_id, step=step)
 
     def title_gone(self, item_id: str, *, step: str = "package") -> bool:
-        """What upsert_step(in_progress) asks, asked once more: True only
-        where the catalog says it knows no such title."""
-        return self.upsert_step(item_id, "in_progress", step=step) is None
+        """Whether the title was removed, asked right before a run puts what
+        it built in place. Answers and raises as _gone."""
+        return self._gone(f"/api/analyze/items/{item_id}/steps/{step}", f"no such item: {item_id}",
+                          "package.step", item_id=item_id, step=step)
+
+    def extra_gone(self, extra_id: str) -> bool:
+        """title_gone for an extra, removed by itself or with its title."""
+        return self._gone(f"/api/analyze/extras/{extra_id}/steps/package",
+                          f"no such extra: {extra_id}", "package.extra_step", extra_id=extra_id)
+
+    def _gone(self, path: str, words: str, event: str, **ids: str) -> bool:
+        """Asked by a report that the run goes on, as at its start. True only
+        for the catalog's own 404 for this one (_says_gone). False where it
+        takes the report, or refuses it without saying that. Raises
+        Unavailable where it can't be asked: no answer, no token, a 5xx, one
+        of AWAY_STATUSES, or a 404 that is not in its words."""
+        try:
+            resp = self._request("PUT", path, json={"status": "in_progress"})
+        except NO_ANSWER as e:
+            raise Unavailable(_reason(e), limited=isinstance(e, httpx.DecodingError)) from e
+        code = resp.status_code
+        if 200 <= code < 300:
+            return False
+        log.warning(f"{event}.upsert_failed", **ids, status="in_progress", http=code,
+                    body=resp.text[:300])
+        if _says_gone(resp, words):
+            return True
+        if code == 404 or code >= 500 or code in AWAY_STATUSES:
+            raise Unavailable(f"http {code}", limited=code == 500)
+        return False
 
     def _put_step(self, path: str, status: str, error: str | None, details: str | None,
                   event: str, **ids: str) -> bool | None:
@@ -814,7 +846,7 @@ class KatalogClient:
             return True
         log.warning(f"{event}.upsert_failed", **ids, status=status, http=code,
                     body=resp.text[:300])
-        if status == "in_progress" and _knows_no_item(resp):
+        if status == "in_progress" and _says_gone(resp, f"no such item: {ids.get('item_id')}"):
             return None
         if status == "in_progress" or _refuses(code):
             return False

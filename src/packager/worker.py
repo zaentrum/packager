@@ -32,6 +32,8 @@ Lifecycle contract (mirrors the analyzer + transcoder consumers):
     written meanwhile.
   * A malformed / unknown-item message is committed and skipped so a
     poison message can't wedge the partition.
+  * A run asks the catalog again right before it puts what it built in place
+    (removed_meanwhile): a title removed meanwhile gets nothing.
 
 Per-item work is fully serial inside one worker — packaging is
 CPU-bound and disk-bound. To scale, add Deployment replicas; the Kafka
@@ -586,6 +588,30 @@ def _removed(item_id: str, step: str) -> None:
     log.warning("packager.item.gone", item_id=item_id, step=step)
 
 
+def removed_meanwhile(ask: Callable[[], bool], client: KatalogClient, event: str,
+                      **ids: str) -> bool:
+    """Whether the title (or the extra) was removed while its run worked,
+    asked right before the run puts what it built in place (`ask`: title_gone
+    or extra_gone). A catalog that can't be asked has not said so: the run
+    waits, with what it built, and asks again. A plain 500 is waited for as
+    long as everywhere (CATALOG_ERROR_SECONDS), then the run goes on, and its
+    handover meets the same. A packager that stops ends the wait with nothing
+    put in place and the message uncommitted."""
+    waited = 0.0
+    while True:
+        try:
+            return ask()
+        except Unavailable as e:
+            if e.limited:
+                if waited >= CATALOG_ERROR_SECONDS:
+                    log.error(f"{event}.catalog.not_asked", **ids, reason=e.reason)
+                    return False
+                waited += CATALOG_PAUSE_SECONDS
+            log.error(f"{event}.catalog.unavailable", **ids, reason=e.reason)
+        if client.pause(CATALOG_PAUSE_SECONDS):
+            raise NotReady("the packager stops")
+
+
 def _package_one(
     item: ClaimedItem, client: KatalogClient, options: PackageOptions | None,
 ) -> None:
@@ -678,7 +704,12 @@ def _package_one(
             stereo=stereo,
             missing=missing,
             lacks=lacks,
+            gone=lambda: removed_meanwhile(lambda: client.title_gone(item.id), client,
+                                           "packager", item_id=item.id),
         )
+    except library.TitleGone:
+        _removed(item.id, PACKAGE_STEP)
+        return
     except NotReady:            # a file that can't be read (yet)
         raise
     except Exception as e:
@@ -855,7 +886,8 @@ def _process_library(
         placed = library.package_version(
             item, inputs, options=_with_settings(options, settings),
             language_whitelist=language_whitelist, keep_original_if_single=keep_original,
-            handoff=handoff, gone=partial(client.title_gone, item.id))
+            handoff=handoff, gone=partial(removed_meanwhile, partial(client.title_gone, item.id),
+                                          client, "packager", item_id=item.id))
     except library.TitleGone:
         _removed(item.id, PACKAGE_STEP)
         return
@@ -997,8 +1029,9 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
         return
     t0 = time.monotonic()
     try:
-        placed = library.take_in(
-            item, gone=partial(client.title_gone, item.id, step=TAKEIN_STEP))
+        placed = library.take_in(item, gone=partial(
+            removed_meanwhile, partial(client.title_gone, item.id, step=TAKEIN_STEP),
+            client, "packager", item_id=item.id))
     except library.TitleGone:
         _removed(item.id, TAKEIN_STEP)
         return
@@ -1173,6 +1206,7 @@ def run_worker(
         security_protocol=security_protocol,
     )
     consumer.subscribe([consume_topic])
+    client.pause = stop.wait
     log.info(
         "packager.consumer.start",
         brokers=brokers,
