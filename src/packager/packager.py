@@ -55,6 +55,7 @@ Design rules:
 
 from __future__ import annotations
 
+import bisect
 import codecs
 import errno
 import json
@@ -76,6 +77,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from fractions import Fraction
+from functools import cache, partial
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -935,6 +938,9 @@ def build_package(
         )
         _check_lengths(stage / "hls", _as_packaged(videos, [*audio_meta, *surround_meta],
                                                    inputs.timestamp_offset))
+        _check_against_original(
+            stage / "hls", videos, [*audio_meta, *surround_meta], inputs, Path(source_path),
+            PACKAGE_EXTRA if item_type == "extra" else REENCODE)
 
     # Trickplay runs against the original source — only 1 frame
     # per TRICKPLAY_INTERVAL_SEC, so HEVC decode cost is small
@@ -5231,40 +5237,47 @@ def _zero_of(timeline: str, ts_offset: float, probe: _Probe) -> float:
     return -ts_offset if timeline == "offset" else 0.0
 
 
-def _said_seconds(probe: _Probe, stream: dict[str, Any]) -> float | None:
-    """How long a stream is said to last: its own duration, else its
-    DURATION tag (Matroska), else the file's; None where nothing says."""
+def _own_seconds(stream: dict[str, Any]) -> float | None:
+    """How long a stream says it lasts itself: its duration, else its
+    DURATION tag (Matroska); None where neither says."""
     own = _seconds(stream.get("duration"))
     if own is not None:
         return own
     tagged = [s for k, v in (stream.get("tags") or {}).items()
               if k.upper().startswith("DURATION") and (s := _seconds(v)) is not None]
-    if tagged:
-        return max(tagged)
-    return probe.duration_ms / 1000 or None
+    return max(tagged) if tagged else None
 
 
-def _source_packets(path: Path, zero: float) -> tuple[dict[int, float], float]:
+def _said_seconds(probe: _Probe, stream: dict[str, Any]) -> float | None:
+    """How long a stream is said to last: what it says itself, else the
+    file's length; None where nothing says."""
+    own = _own_seconds(stream)
+    return own if own is not None else probe.duration_ms / 1000 or None
+
+
+def _source_packets(
+    path: Path, zero: float, of: Callable[[Iterable[str], float], Any] | None = None,
+) -> Any:
     """What a file holds from `zero` on, by stream index, and when its last
     packet ends: read off its packets, as no header tells it. A stream
     counts from its first key packet, as a copy of it does (a broadcast
     recording may start between two), to where its last ends, less its
     holes. A long film has millions of packets: they are read from a file,
-    never held at once."""
+    never held at once. `of` takes the listing in _held's place."""
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as listing:
         def read() -> None:
             listing.seek(0)
             listing.truncate()
             run_tool(
                 ["ffprobe", "-v", "error", "-show_entries",
-                 "packet=stream_index,pts_time,duration_time,flags", "-of", "compact=p=0",
-                 str(path)], reads=(path,), stdout=listing, stderr=subprocess.PIPE, text=True,
-                encoding="utf-8", errors="replace", check=True, stdin=subprocess.DEVNULL,
-                timeout=3600)
+                 "packet=stream_index,pts_time,dts_time,duration_time,flags", "-of",
+                 "compact=p=0", str(path)], reads=(path,), stdout=listing,
+                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                check=True, stdin=subprocess.DEVNULL, timeout=3600)
 
         _by_tool("the source's packets can't be read", path, read)
         listing.seek(0)
-        return _held(listing, zero)
+        return (of or _held)(listing, zero)
 
 
 def _held(lines: Iterable[str], zero: float) -> tuple[dict[int, float], float]:
@@ -5347,6 +5360,159 @@ def _check_lengths(
         _blame("the package is shorter than its source", "", path)
         raise PackageError(f"the package is shorter than its source: {name} holds {got:.1f} s "
                            f"of {expected:.1f} s")
+
+
+def _covered(lines: Iterable[str], zero: float, *, recording: bool = False) -> dict[int, float]:
+    """What a file's packets cover from `zero` on, in seconds by stream
+    index, of ffprobe's listing: the parts no gap longer than _HOLE_SECONDS
+    cuts, each from its first packet to the start of its last, a time two
+    parts share counted once. So it is never more than a decode of the
+    stream holds: a hole, the last picture's own length and a clock that
+    begins again over the same times count for nothing. A stream counts from
+    its first key packet. In a `recording` (MPEG) a part that lies wholly
+    before `zero` counts too: its clock began again."""
+    parts: dict[int, list[list[float]]] = {}    # [first, reach, start of the last]
+    keyed: set[int] = set()
+    for line in lines:
+        said = dict(part.split("=", 1) for part in line.strip().split("|") if "=" in part)
+        start = _seconds(said.get("pts_time"))
+        if start is None:                       # AVI gives many packets no pts
+            start = _seconds(said.get("dts_time"))
+        if start is None or not said.get("stream_index", "").isdigit():
+            continue
+        index, flags = int(said["stream_index"]), said.get("flags", "K")
+        if "K" in flags:
+            keyed.add(index)
+        if index not in keyed or "D" in flags or "C" in flags:
+            continue                            # a decode need not keep it
+        stop = start + (_seconds(said.get("duration_time")) or 0.0)
+        spans = parts.setdefault(index, [])
+        at = bisect.bisect_right(spans, start, key=itemgetter(0))
+        if at and start <= spans[at - 1][1] + _HOLE_SECONDS:
+            at -= 1
+            span = spans[at]
+            span[1], span[2] = max(span[1], stop), max(span[2], start)
+        else:
+            span = [start, stop, start]
+            spans.insert(at, span)
+        while at + 1 < len(spans) and spans[at + 1][0] <= span[1] + _HOLE_SECONDS:
+            _, reach, last = spans.pop(at + 1)
+            span[1], span[2] = max(span[1], reach), max(span[2], last)
+
+    def counted(first: float, reach: float, last: float) -> float:
+        if recording and reach <= zero:
+            return last - first
+        return max(0.0, last - max(first, zero))
+
+    return {index: sum(counted(*span) for span in spans) for index, spans in parts.items()}
+
+
+def _named_seconds(source: object) -> float | None:
+    """The length renditions.json's `source` block gives the original
+    (durationMs), in seconds; None where it gives none that can be one."""
+    ms = source.get("durationMs") if isinstance(source, dict) else None
+    if isinstance(ms, bool) or not isinstance(ms, int | float) or not 0 < ms < math.inf:
+        return None
+    return ms / 1000
+
+
+def _check_against_original(
+    hls_dir: Path, videos: list[_StagedVideo], audio: list[dict[str, Any]],
+    inputs: PackageInputs, original: Path, remedy: str,
+) -> None:
+    """What the transcoder made is not done with less than it was made from.
+    _check_lengths holds each rendition against its own file, and a file that
+    arrives short is as long as it says. So v0 and the sound it carries, where
+    v0 is a file of its own, are held against the original, and every lower
+    rung against v0. A length the original gives may be its sound's, a
+    subtitle's or wrong, so a rendition that seems short is held against what
+    the original's packets cover (_covered), and so is every rendition of an
+    MPEG stream, which gives no length of its own. Where nothing can tell, the
+    package goes on and the log says why. Else PackageError with `remedy`,
+    what gets the renditions made again; NotReady where the storage fails the
+    original."""
+    top = videos[0]
+    own = top.rung.path != original             # v0 is not the original itself
+    names = [v.rung.id for v in videos] + ([m["id"] for m in audio] if own else [])
+    got = {name: hls.playlist_stats(hls_dir / name / "playlist.m3u8").duration for name in names}
+    best = got[top.rung.id]
+    lower = [v.rung.id for v in videos[1:] if got[v.rung.id] < best - _may_lack(best)]
+    if not own and not lower:
+        return
+
+    def unchecked(why: str, **more: object) -> None:
+        log.warning("packager.lengths.unchecked", reason=why, **more)
+
+    def refuse(name: str, of: float) -> None:
+        _blame("the package is shorter than its source", "", original)
+        raise PackageError(f"the package is shorter than its source: {name} holds "
+                           f"{got[name]:.1f} s of {of:.1f} s: {remedy}")
+
+    probe = None
+    try:
+        probe = _by_tool("the original's length can't be read", original,
+                         lambda: _ffprobe(original))
+    except _ToolFailed as e:
+        why = str(e)[:300]
+    named = _named_seconds(inputs.contract.get("source"))
+    if probe is None:
+        unchecked(why, v0=round(best, 3), named=named)
+        for name in lower:
+            if not own:
+                unchecked(why, rendition=name)
+            else:
+                refuse(name, best)
+        return
+
+    zero = _zero_of("normalize" if top.rung.timeline == "normalize" else "offset",
+                    inputs.timestamp_offset, probe)
+    whole = named or probe.duration_ms / 1000 or None
+    recording = probe.container in _MPEG_CONTAINERS
+
+    @cache
+    def covered() -> dict[int, float]:
+        try:
+            return _source_packets(original, zero, partial(_covered, recording=recording))
+        except _ToolFailed as e:
+            unchecked(str(e)[:300])
+            return {}
+
+    def short_of(name: str, stream: dict[str, Any]) -> float | None:
+        """What the original's stream covers, where rendition `name` holds
+        clearly less; else None."""
+        said = _own_seconds(stream) or whole
+        if said is not None and not recording:
+            before = max(0.0, zero - (_seconds(stream.get("start_time")) or 0.0))
+            if got[name] >= said - before - _may_lack(said):
+                return None
+        held = covered().get(stream.get("index"))
+        if not held:
+            unchecked("the original's packets tell no length", rendition=name,
+                      seconds=round(got[name], 3))
+            return None
+        if got[name] < held - _may_lack(held):
+            return held
+        log.info("packager.lengths.original", rendition=name, seconds=round(got[name], 3),
+                 covers=round(held, 3), said=None if said is None else round(said, 3))
+        return None
+
+    if own:
+        if (held := short_of(top.rung.id, probe.video)) is not None:
+            refuse(top.rung.id, held)
+        if len(probe.audio) != len(top.probe.audio):
+            unchecked("v0 has another number of sound tracks than the original",
+                      v0=len(top.probe.audio), original=len(probe.audio))
+        else:
+            for m in audio:
+                if (held := short_of(m["id"], probe.audio[m["idx"]])) is not None:
+                    refuse(m["id"], held)
+    for name in lower:
+        held = covered().get(probe.video.get("index"))
+        if held and got[name] >= held - _may_lack(held):
+            continue                            # v0 holds more than the original's picture
+        if held or own:
+            refuse(name, best)
+        unchecked("the original's packets tell no length", rendition=name)
 
 
 def _write_hdr10(videos: list[_StagedVideo], hls_dir: Path,

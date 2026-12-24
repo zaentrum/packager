@@ -398,6 +398,48 @@ length it gives, or where the rendition holds less than the stream does.
 83 minutes; healthy files fall short by 0.1 s at most. A storage that fails
 is waited for instead.
 
+**Nor one shorter than what it was made from.** A file the transcoder hands
+over short says the shorter length itself, so what it made is also held
+against its source, once the package is built, for items, adds, further
+versions and extras alike:
+
+| Rendition | Held against |
+|---|---|
+| v0 in a file of its own, and its sound, stereo and 5.1 | the original: picture with picture, each sound track with its own |
+| a lower rung | v0; one that is shorter than v0 passes where it holds the original's picture |
+
+The original's length is the one the stream says itself, else
+`renditions.json`'s `source.durationMs`, else the file's by a probe. That
+length may be the sound's, a subtitle's or wrong, so a rendition that is
+shorter by more than the measure above is then held against what the
+original's packets cover: from the first key frame to the start of the last
+packet, a hole of more than half a second not counted, nor a packet marked to
+be discarded (what an edit list cuts off) or corrupt. The original is read
+once more for that, and always for an MPEG stream (`.ts`, `.mpg`), which
+gives no length of its own. A rendition that holds less fails the step:
+`the package is shorter than its source: v0 holds 1800.0 s of 5400.0 s:
+re-encode it` (for an extra `…: package the extra again (packageExtra)`). The
+packager can't ask for a new transcode, so the item's `re-encode` action, or
+the extra's `packageExtra`, is what gets one; the handoff stays until then, and
+the catalog's retries of `package` meet the same one.
+
+Where nothing can tell, the package is done and the log says why
+(`packager.lengths.unchecked`): the original is not there or can't be probed or
+listed, its packets give no length (nor times that follow each other), or v0
+has another number of sound tracks. A lower rung shorter than a v0 in a file of
+its own fails all the same. Not found by this:
+
+- an original that is itself cut short: the package holds all the file does
+  (one played as it is fails, as above);
+- an end that is missing from an original whose header gives too short a
+  length, or from a recording whose clock began again over the same times;
+- up to 1 s (0.02 %) at the end, and before that the original's last picture,
+  however long it is held;
+- what the original's packets give no length for: a picture that changes
+  rarely in a file that says no length for each;
+- a middle that is missing while the end is there: a rendition keeps its
+  times across the hole, and is as long as before.
+
 The `done` step's details end with what is lacking, each only where there is
 something:
 
