@@ -208,9 +208,9 @@ def _validator(extras: bool, hdr10: bool = False) -> list[str] | None:
 
 def _cannot_validate(why: str) -> None:
     """Skip a validation there is no validator for; on CI (`CI` set), where
-    build.yml checks the schemas repository out for it, fail."""
+    CI checks the schemas repository out for it, fail."""
     if os.environ.get("CI"):
-        pytest.fail(f"CI: {why} (build.yml's schemas checkout, ZAENTRUM_SCHEMAS)")
+        pytest.fail(f"CI: {why} (test-image's schemas checkout, ZAENTRUM_SCHEMAS)")
     pytest.skip(why)
 
 

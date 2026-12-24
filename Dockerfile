@@ -16,18 +16,45 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1
 
-# ffmpeg / ffprobe: source-side transmux + per-stream probe + trickplay
-# sprite generation. mkvtoolnix (mkvmerge, mkvextract): a VobSub track's
-# .idx + .sub sidecar, which FFmpeg has no muxer for. curl +
-# ca-certificates: fetch the shaka-packager binary at build time and
-# validate TLS to katalog at runtime.
+# mkvtoolnix (mkvmerge, mkvextract): a VobSub track's .idx + .sub sidecar,
+# which FFmpeg has no muxer for. curl + ca-certificates: fetch the ffmpeg
+# and shaka-packager binaries at build time and validate TLS to katalog at
+# runtime. xz-utils: unpack the ffmpeg archive.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ffmpeg \
       mkvtoolnix \
       ca-certificates \
       curl \
+      xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && mkvextract --version
+
+# ffmpeg / ffprobe: source-side transmux + per-stream probe + trickplay
+# sprite generation. Not Debian's package, whose version moves with the base
+# image's Debian release: the static build the transcoder's image installs,
+# by its address and checksum (the release's checksums.sha256). The times the
+# packager writes pictures with count in another unit from ffmpeg 8.1 on, so
+# the build fails unless both are 7.1. The build needs nothing but glibc: no
+# library or font of Debian's is installed for it.
+# The URL points at a dated monthly archive, not `latest/`, which drops old
+# release branches. It is for x86-64; a build for another architecture, or a
+# mirror, passes --build-arg FFMPEG_BUILD_URL=... FFMPEG_SHA256=... (an empty
+# FFMPEG_SHA256 skips the check).
+ARG FFMPEG_BUILD_URL=https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/ffmpeg-n7.1.5-12-g1fdbca85aa-linux64-gpl-7.1.tar.xz
+ARG FFMPEG_SHA256=c1e6caf48923dd8e6bc5e54d51ba70c321175b8162ae9c414c392990e72f0e79
+RUN curl -fsSL "${FFMPEG_BUILD_URL}" -o /tmp/ffmpeg.tar.xz \
+    && if [ -n "${FFMPEG_SHA256}" ]; then \
+         echo "${FFMPEG_SHA256}  /tmp/ffmpeg.tar.xz" | sha256sum -c -; \
+       fi \
+    && mkdir -p /tmp/ffmpeg \
+    && tar -xJf /tmp/ffmpeg.tar.xz -C /tmp/ffmpeg --strip-components=1 \
+    && install -m 0755 /tmp/ffmpeg/bin/ffmpeg /usr/local/bin/ffmpeg \
+    && install -m 0755 /tmp/ffmpeg/bin/ffprobe /usr/local/bin/ffprobe \
+    && rm -rf /tmp/ffmpeg /tmp/ffmpeg.tar.xz \
+    && for tool in ffmpeg ffprobe; do \
+         "$tool" -version | head -n 1 | grep -E "^$tool version n?7\.1([. -]|$)" \
+           || { echo "$tool is not 7.1" >&2; exit 1; }; \
+         if [ -e "/usr/bin/$tool" ]; then echo "a second $tool is installed" >&2; exit 1; fi; \
+       done
 
 # shaka-packager: Google's CMAF/HLS/DASH packager. Pinned to the same
 # version used historically by the analyzer pod so package layout

@@ -22,11 +22,13 @@ python -m compileall src
 ruff check src
 ```
 
-Python 3.11 or later (`requires-python` in `pyproject.toml`; `build.yml` uses 3.11). At run
+Python 3.11 or later (`requires-python` in `pyproject.toml`; CI uses the image's 3.11). At run
 time it calls `ffmpeg`, `ffprobe`, shaka-packager's `packager` and, for a VobSub track,
 `mkvmerge` and `mkvextract` from the PATH; without either, no VobSub pair is written. The
-image, `python:3.11-slim` with Debian's ffmpeg and mkvtoolnix and shaka-packager v3.4.2,
-which `image.yml` pushes on `main`, on a tag and when started by hand:
+image, `python:3.11-slim` with Debian's mkvtoolnix, shaka-packager v3.4.2 and the transcoder's
+static ffmpeg 7.1.5 (each by address and sha256, `Dockerfile`; the build fails unless `ffmpeg`
+and `ffprobe` are 7.1), which `image.yml` pushes on `main`, on a tag and when started by hand,
+after the tests pass in it:
 
 ```sh
 docker build -t zaentrum/packager .
@@ -34,9 +36,9 @@ docker build -t zaentrum/packager .
 
 ## Test
 
-`build.yml` runs in the image's base, `python:3.11-slim`, with the tools the image installs:
-its Debian's `ffmpeg` and `mkvtoolnix`, and shaka-packager v3.4.2 by the same sha256. After
-the build above it runs:
+CI builds the image and runs the tests inside it, with the tools it ships
+(`.github/actions/test-image`): `build.yml` for a pull request, `image.yml` on `main` and for a
+release tag, before its push. After the build above it runs:
 
 ```sh
 pytest
@@ -58,7 +60,7 @@ pytest
   and `tests/test_styled_subtitles.py`) with the schemas repository's
   `validate-library-v2.py --check-checksums`, when a checkout of it is beside this one (or `ZAENTRUM_SCHEMAS` names one) and a Python with
   `jsonschema[format-nongpl]` and `referencing` (this one, or `LIBRARY_V2_PYTHON`) runs it.
-  `build.yml` checks the schemas repository out at the commit the vendored record logic is
+  CI checks the schemas repository out at the commit the vendored record logic is
   (`tests/test_libv2_records.py`) and installs both, pinned; with `CI` set, a test that
   cannot validate fails instead of skipping.
 
@@ -87,8 +89,7 @@ each failed connection. No mock server or recorded answers ship; the tests' fake
 
 - No test plays a package in a player, talks to a real broker or catalog, or fetches a token;
   `scripts/backfill_image_subs.py` and `scripts/populate_item_diagnostics.py` have no tests.
-- The image is built only by `image.yml`, on `main`, on tags and when started by hand; no
-  test runs in it.
+- The tests run in the image as root, not under the random uid it runs with on a cluster.
 
 ## Before a pull request
 
