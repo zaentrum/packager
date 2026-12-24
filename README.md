@@ -528,11 +528,12 @@ all the same. Not found by this:
 
 - an original that lost its end where neither its container nor a stream of it
   says more than is there: an MPEG stream (`.ts`, `.mpg`, `.vob`) cut at any
-  byte, a Matroska file without a Segment size or lengths, a file that was
-  written again from a damaged one, so that its heads say what it holds (a
-  Matroska file even where the `DURATION` tags of the whole one came along, as
-  they do in a healthy cut), an AVI cut where one of its `RIFF` lists ends or
-  written without list sizes;
+  byte, an MP4 written in fragments, cut where one of them ends, whose head
+  states no whole length, a Matroska file without a Segment size or lengths, a
+  file that was written again from a damaged one, so that its heads say what it
+  holds (a Matroska file even where the `DURATION` tags of the whole one came
+  along, as they do in a healthy cut), an AVI cut where one of its `RIFF` lists
+  ends or written without list sizes;
 - one stream-copy quality of a recording whose clock jumps that lacks pictures
   after the jump: the old clock's last picture, shown as late as the jump, makes
   it long enough;
