@@ -147,3 +147,18 @@ def test_a_film_that_lost_less_than_a_rendition_may_is_refused(
     with pytest.raises(pk.PackageError, match=r"the source is cut off: the original ends \d+ "
                                               r"bytes before"):
         _package(tmp_path, monkeypatch, src, inbox)
+
+
+@REAL
+@pytest.mark.parametrize("made", ["prepared.mkv", "v1.mkv"])
+def test_a_file_the_transcoder_made_that_is_cut_off_is_refused_and_named(
+    made: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every file the package is made of is asked, not the original alone."""
+    src = _film(tmp_path / "f.mkv")
+    inbox = _handoff(tmp_path, src)
+    os.truncate(inbox / made, int((inbox / made).stat().st_size * 0.995))
+    with pytest.raises(pk.PackageError, match=rf"the source is cut off: a file made of the "
+                                              rf"original \({made}\) ends \d+ bytes before its "
+                                              r"container says it does: re-encode it$"):
+        _package(tmp_path, monkeypatch, src, inbox)

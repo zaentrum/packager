@@ -115,6 +115,13 @@ def test_a_stream_may_end_a_little_before_it_says(
     _check(tmp_path, _probed(_stream(0, 100), _stream(1, 100)), v0=100.0, a0=98.9)
 
 
+def test_a_stream_ends_with_its_latest_packet_not_the_last_listed() -> None:
+    """Pictures are stored out of the order they are shown in."""
+    lines = [f"stream_index=0|pts_time={at}|duration_time=1.0|flags=K_\n"
+             for at in (0.0, 3.0, 1.0, 2.0)]
+    assert pk._listed(lines, 0.0, recording=False).ends == {0: 4.0}
+
+
 @pytest.mark.parametrize(("said", "damaged"), [
     (["[matroska,webm @ 0x1] File ended prematurely"], "file ended prematurely"),
     (["[mov,mp4 @ 0x1] stream 1, offset 0x2: partial file"], "partial file"),
