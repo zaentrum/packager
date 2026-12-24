@@ -293,6 +293,24 @@ The handoff is deleted once the catalog has recorded the package and the
 step, where the package lacks none of its renditions
 ([When a handoff is deleted](#when-a-handoff-is-deleted)).
 
+**Sound the transcoder left out.** A sound track that ended before the start
+of a cut file is not in the
+transcoder's encode, and `renditions.json` names it in `soundLeftOut`, by
+ffprobe's stream index in the original. Those tracks are passed over wherever
+v0's tracks are matched to the original's, so each kept track has its own
+language (a `trackLanguages` override counts the original's tracks, the left-out
+ones among them), title, marks, channels and `sourceStreamIndex`. A
+`manifest.json` gives each audio rendition its `ordinal` among the original's
+sound tracks beside `idx`, its place in v0. A library `package.json` lists the
+left-out streams in `fidelity.droppedSourceStreams`, with the loss
+`audio-dropped`; no rendition names them, which is what the deletion gate
+keeps an original for.
+
+A package without sound is made only where the handoff names every sound track
+of the original. The step fails, with `re-encode it`, where `soundLeftOut` is
+not a list of whole numbers, names a stream that is no sound track of the
+original, or v0's sound tracks are not the others, in their order.
+
 **Made from the title's file.** `renditions.json` names the file the
 transcoder read by its size and quick hash (`source.sizeBytes`,
 `source.qh1`: sha256 of the first 64 KiB, the last 64 KiB and the size as a
@@ -538,8 +556,9 @@ re-encode it` (for an extra `…: package the extra again (packageExtra)`). The
 packager can't ask for a new transcode, so the item's `re-encode` action, or
 the extra's `packageExtra`, is what gets one; the handoff stays until then, and
 the catalog's retries of `package` meet the same one. A v0 without any sound,
-of an original that has some, fails the step too: `renditions.json` has no way
-to say that it was left out.
+of an original that has some, fails the step too, unless `renditions.json`
+names every sound track of the original as left out
+(**Sound the transcoder left out**, under [Inputs](#inputs)).
 
 **A package that is done without the end.** Where the original's packets go on
 and nothing decodes from them, another encode would give the same, so the

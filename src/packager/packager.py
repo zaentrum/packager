@@ -597,6 +597,9 @@ class _Probe:
     # reads them: where ffmpeg's own normalisation puts a pass's 0 (_origin).
     # None when ffprobe has none.
     start_time: float | None = None
+    # Of v0, the transcoder's encode: the source's sound streams, by their
+    # index there, that it does not carry (the handoff's soundLeftOut).
+    left_out: tuple[int, ...] = ()
 
 
 def package_item(
@@ -871,11 +874,19 @@ def build_package(
             f"video codec {probe.video.get('codec_name')!r} not supported "
             f"(passthrough only; {names} {allowed})"
         )
-    # The catalog's language for a track wins over the file's tag.
     overrides = _track_overrides(track_languages)
+    original = (_probe_of_source(src, Path(source_path))
+                if overrides or inputs.sound_left_out else None)
+    # What v0 lacks of the original's sound, passed over wherever its tracks
+    # are matched to the original's (_source_ordinals).
+    if inputs.sound_left_out:
+        _check_left_out(probe, original, inputs.sound_left_out,
+                        PACKAGE_EXTRA if item_type == "extra" else REENCODE)
+        probe = replace(probe, left_out=inputs.sound_left_out)
+        log.info("packager.sound_left_out", item_id=item_id, streams=list(probe.left_out))
+    # The catalog's language for a track wins over the file's tag.
     if overrides:
-        probe = _with_track_languages(
-            probe, overrides, _probe_of_source(src, Path(source_path)))
+        probe = _with_track_languages(probe, overrides, original)
 
     # The subtitle files next to the source come after its own
     # subtitle tracks, as tracks like them.
@@ -987,6 +998,12 @@ def build_package(
             subtitle_meta=subtitle_meta,
             hdr10_metadata=hdr10_found,
         )
+        if probe.left_out:
+            # A track's idx is its place in v0, which the catalog takes for
+            # its place in the original where no ordinal says otherwise.
+            at = _source_ordinals(probe.audio, original.audio, probe.left_out)
+            for entry in [*audio_meta, *surround_meta]:
+                entry["ordinal"] = at[entry["idx"]]
         remedy = PACKAGE_EXTRA if item_type == "extra" else REENCODE
         _check_lengths(stage / "hls", _as_packaged(videos, [*audio_meta, *surround_meta],
                                                    inputs.timestamp_offset),
@@ -1562,13 +1579,16 @@ def _track_overrides(entries: list[Any] | None) -> dict[tuple[str, int], str]:
 
 def _source_ordinals(
     packaged: list[dict[str, Any]], source: list[dict[str, Any]] | None,
+    left_out: tuple[int, ...] = (),
 ) -> list[int]:
     """Each packaged track's ordinal among the source's tracks of its kind.
     The packaged file (v0) is the source itself or the transcoder's encode
-    of it, which carries every audio track and the subtitle tracks
-    Matroska can stream-copy, in the source's order: each of its tracks is
-    the source's next one of the same codec. Without the source's tracks,
-    or when they don't line up, the packaged order is the source's."""
+    of it, which carries every audio track (but those its handoff leaves
+    out, `left_out` by stream index, which are passed over) and the subtitle
+    tracks Matroska can stream-copy, in the source's order: each of its
+    tracks is the source's next one of the same codec. Without the source's
+    tracks, or when they don't line up, the packaged order is the
+    source's."""
     same = list(range(len(packaged)))
     if source is None:
         return same
@@ -1576,7 +1596,8 @@ def _source_ordinals(
     j = 0
     for stream in packaged:
         codec = stream.get("codec_name")
-        while j < len(source) and source[j].get("codec_name") != codec:
+        while j < len(source) and (source[j].get("codec_name") != codec
+                                   or source[j].get("index") in left_out):
             j += 1
         if j == len(source):
             return same
@@ -1599,7 +1620,8 @@ def _with_track_languages(
     def apply(kind: str, streams: list[dict[str, Any]],
               in_source: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        for stream, ordinal in zip(streams, _source_ordinals(streams, in_source), strict=True):
+        ordinals = _source_ordinals(streams, in_source, probe.left_out)
+        for stream, ordinal in zip(streams, ordinals, strict=True):
             language = overrides.get((kind, ordinal))
             if language is None:
                 out.append(stream)
@@ -1627,6 +1649,31 @@ def _probe_of_source(packaged: Path, source: Path) -> _Probe | None:
     if packaged == source or not _is_there(what, source):
         return None
     return _by_tool(what, source, lambda: _ffprobe(source))
+
+
+def _check_left_out(
+    packaged: _Probe, original: _Probe | None, left_out: tuple[int, ...], remedy: str,
+) -> None:
+    """Refuse a handoff whose soundLeftOut doesn't say truly which of the
+    original's sound v0 lacks: the package would lose sound unsaid, or give
+    one track another's language. It may name sound streams of the original
+    alone, and v0's tracks have to be the others, in their order (the
+    transcoder copies each). A package without sound is one whose handoff
+    names them all."""
+    if original is None:
+        raise PackageError("the handoff leaves sound out (soundLeftOut), and v0 is no encode of "
+                           f"an original that is there: {remedy}")
+    streams = [s.get("index") for s in original.audio]
+    if unknown := [str(i) for i in left_out if i not in streams]:
+        raise PackageError(f"the handoff's soundLeftOut names stream {', '.join(unknown)}, no "
+                           f"sound track of the original: {remedy}")
+    kept = [s for s in original.audio if s.get("index") not in left_out]
+    if kept and not packaged.audio:
+        had = ", ".join(_heard(_track_language(s)) for s in original.audio)
+        raise PackageError(f"the package has no sound and its source has ({had}): {remedy}")
+    if [s.get("codec_name") for s in packaged.audio] != [s.get("codec_name") for s in kept]:
+        raise PackageError("v0's sound tracks are not the original's without those the handoff "
+                           f"leaves out ({len(packaged.audio)} against {len(kept)}): {remedy}")
 
 
 # The tags that name no language: undetermined, and no linguistic content
@@ -5966,7 +6013,9 @@ def _check_against_original(
             if name in summed:
                 refuse(name, f"{best:.1f} s", holds=got[name])
         return lost
-    if own and probe.audio and not top.probe.audio:
+    # The original's sound v0 is to carry: not what its handoff leaves out.
+    sound = [s for s in probe.audio if s.get("index") not in inputs.sound_left_out]
+    if own and sound and not top.probe.audio:
         had = ", ".join(_heard(_track_language(s)) for s in probe.audio)
         raise PackageError(f"the package has no sound and its source has ({had}): {remedy}")
 
@@ -6048,12 +6097,12 @@ def _check_against_original(
 
     if own:
         against_original(top.rung.id, probe.video, "v")
-        if len(probe.audio) != len(top.probe.audio):
+        if len(sound) != len(top.probe.audio):
             unchecked("v0 has another number of sound tracks than the original",
-                      v0=len(top.probe.audio), original=len(probe.audio))
+                      v0=len(top.probe.audio), original=len(sound))
         else:
             for m in audio:
-                against_original(m["id"], probe.audio[m["idx"]], "a")
+                against_original(m["id"], sound[m["idx"]], "a")
     if behind and not any(entry.startswith(f"{top.rung.id}:") for entry, _ in lost):
         hold(top.rung.id, probe.video["index"], "v", longest)
     for name in lower:

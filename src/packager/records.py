@@ -200,9 +200,9 @@ def for_record(built: Built, probe: OriginalProbe, now: str) -> dict[str, Any]:
     client shows it by itself. Only the record is so: the built manifest —
     the master's subtitle names, flags and order, and the default it picks
     — keeps each stream's own disposition and title, as before. The
-    transcoder's v0 carries the original's tracks in order, so a track is
-    found by its place among those of its codec
-    (packager._source_ordinals)."""
+    transcoder's v0 carries the original's tracks in order, but for sound its
+    handoff leaves out, so a track is found by its place among those of its
+    codec (packager._source_ordinals)."""
     man = copy.deepcopy(built.manifest)
     man["packagedAt"] = now
     ren = man.get("renditions") or {}
@@ -212,7 +212,7 @@ def for_record(built: Built, probe: OriginalProbe, now: str) -> dict[str, Any]:
         for v in ren.get("video") or []:
             v["sourceStreamIndex"] = video["index"]
     audio = _of_kind(probe, "audio")
-    at = _source_ordinals(built.probe.audio, audio)
+    at = _source_ordinals(built.probe.audio, audio, built.probe.left_out)
     for a in [*(ren.get("audio") or []), *(ren.get("audioSurround") or [])]:
         idx = a.get("idx")
         if isinstance(idx, int) and 0 <= idx < len(at) and at[idx] < len(audio):
@@ -264,6 +264,8 @@ def package_record(
         created_at=now, peak_bandwidth_bps=peak_bandwidth_bps, sidecars=sidecars)
     for note in notes:
         log.info("packager.library.package_note", package_id=package_id, note=note)
+    if built.probe.left_out:   # which of the original's streams it has none of
+        doc["fidelity"]["droppedSourceStreams"] = list(built.probe.left_out)
     if built.losses:                      # what no comparison of essences shows
         doc["fidelity"]["losses"] += built.losses
         doc["fidelity"]["lossless"] = False

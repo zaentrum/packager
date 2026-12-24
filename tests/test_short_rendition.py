@@ -217,7 +217,8 @@ class _Run:
 
     def check(self, probe: pk._Probe, *, said: object = None, own: bool = True,
               timeline: str = "keep", offset: float = 0.0, sound: int = 1,
-              remedy: str = "re-encode it", **playlists: float) -> list:
+              remedy: str = "re-encode it", left_out: tuple[int, ...] = (),
+              **playlists: float) -> list:
         def probed(path: Path) -> pk._Probe:
             return probe
 
@@ -253,7 +254,8 @@ class _Run:
                  for name in playlists if name[0] in "as"]
         contract = {"source": {"durationMs": said}} if said is not None else {}
         inputs = PackageInputs(video=[VideoInput("v0", top.rung.path)], kind="contract",
-                               timestamp_offset=offset, contract=contract)
+                               timestamp_offset=offset, contract=contract,
+                               sound_left_out=left_out)
         return pk._check_against_original(self.hls, videos, audio, inputs, self.original, remedy)
 
     def fake(self, name: str, replacement) -> None:
