@@ -69,6 +69,19 @@ again for it, and nothing is deleted.
 | 404 | the record: the title is gone, the event is acked; the steps: the step fails; the settings: the defaults are used, and a log line says so (`settings.none`) | `packaging-complete`: the title is gone, nothing is written; a step: logged. The event is acked |
 | 409 (a stale version), 422 (a broken chain), another 4xx | the step fails | `packaging-complete`: the step fails with the catalog's words; a step: logged. The event is acked |
 
+A record with `subtitleFilesWithheld: true` names no subtitle files because
+their storage is away: the catalog hands one out so to a worker that reads
+none, and takes the packager for one where the title's steps do not say it is
+its turn, as for a title with no step at all. Wherever the packager would run
+the job, nothing is packaged or taken in from such a record, and no step is
+written or failed. The event waits as for a record that can't be read,
+`packager.catalog.unavailable` with `subtitle files withheld`: record and
+steps are read again every 30 seconds, without end. The wait ends once the
+record comes without that mark (the storage is back), or once the steps say
+the event is no longer due (its step finished, or the transcode reset). A
+file the catalog may not read is never marked: the record is then a 500, as in
+the table above.
+
 The step that fails is the job's own, `package` or `takein`, and never one
 that is finished already. No end but a recorded `done` deletes a handoff,
 so a retry finds it. `in_progress` is a sign of life, not a result: it is

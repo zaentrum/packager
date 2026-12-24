@@ -27,6 +27,9 @@ Lifecycle contract (mirrors the analyzer + transcoder consumers):
     uncommitted: it is taken up again until the catalog answers, and only
     what is still owed is sent (Messages). A failure is recorded on the
     step of the job, never on another.
+  * A record that says its subtitle files were withheld runs nothing: its
+    message waits as for a record that can't be had (_told), and no step is
+    written meanwhile.
   * A malformed / unknown-item message is committed and skipped so a
     poison message can't wedge the partition.
 
@@ -555,8 +558,19 @@ def _process_one(
     A record with a library block packages into the library v2 tree
     (_process_library); one whose block can't be worked from fails the
     step, and is never packaged into the package store instead."""
+    _told(item)
     with checked(_built_in(item)):
         _package_one(item, client, options)
+
+
+def _told(item: ClaimedItem) -> None:
+    """Nothing is run from a record whose subtitle files the catalog withheld:
+    their storage is away, and it hands such a record out where the title's
+    steps do not say it is the packager's turn, as with none at all. The
+    message waits, as for a record that can't be had, and record and steps
+    are read again (Messages)."""
+    if item.subtitle_files_withheld:
+        raise Unavailable("subtitle files withheld")
 
 
 def _built_in(item: ClaimedItem) -> Path:
@@ -938,6 +952,7 @@ def _process_takein(item: ClaimedItem, client: KatalogClient) -> None:
     no transcode and no handoff. A record whose block can't be worked from
     fails the step; one whose mode is not takein is another job's — the
     catalog sends the job its record names — and is only acked."""
+    _told(item)
     with checked(_built_in(item)):
         _take_one_in(item, client)
 

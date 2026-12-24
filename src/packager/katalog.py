@@ -475,6 +475,10 @@ class ClaimedItem:
     # catalog's id of each ("id") in a library v2 record. Passed on as
     # sent, like track_languages.
     subtitle_files: list[dict[str, Any]] = field(default_factory=list)
+    # The catalog could not tell the subtitle files and left them out of this
+    # record, for a worker that reads none: nothing is packaged or taken in
+    # from it (worker._told).
+    subtitle_files_withheld: bool = False
     # The library block (v2): None in a record without one, which packages
     # into the package store as always. library_error says why a record's
     # block can't be worked from (or the catalog's `blocked`); the step then
@@ -512,6 +516,7 @@ class ClaimedItem:
             movie_tmdb_id=body.get("movieTmdbId"),
             track_languages=_objects(body.get("trackLanguages")),
             subtitle_files=_objects(body.get("subtitleFiles")),
+            subtitle_files_withheld=body.get("subtitleFilesWithheld") is True,
             library=library,
             library_error=library_error,
         )
