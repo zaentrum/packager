@@ -632,6 +632,31 @@ plays, on both paths. Its warning "An EditList is probably missing" is then
 about the file, not the package; a repair of such files would belong in the
 probe or origin step for both paths, not in this flag.
 
+**A cut MP4.** An MP4 or MOV whose start was cut off without converting it
+keeps the whole group of pictures the cut falls into, and its edit list hides
+those before the cut. Where its pictures are decoded out of their order
+(B-frames), a copy of the picture does not hide them by a list: shaka-packager
+refuses such a track ("Unsupported negative pts"), and a player that plays
+through media source extensions drops a picture before 0 and every one after
+it up to the next key picture, so what follows the cut would be lost. The copy
+holds every picture and gives each hidden one a single tick of time (1/90000 s
+or less) directly before the first picture of the cut, so a player decodes
+them and goes straight on (`packager.hidden_start`). Every picture's bytes are
+the file's, sound and subtitles are where the file has them, and the playlists
+add up to what the file shows.
+
+| position in the package | picture |
+|---|---|
+| exactly 0, not yet playing | the key picture the cut falls behind, from before the cut |
+| 0 to the hidden pictures' ticks (under 1 ms for 90 of them) | pictures from before the cut |
+| from there on | the cut's own |
+
+Such a file is refused, with the reason, where its edit list also hides
+pictures after the ones it shows (an end or a middle cut off by the list
+alone), or hides more pictures than fit before the second shown one. A cut
+MP4 whose pictures are decoded in their order is copied with its edit list,
+as before.
+
 **Master.** shaka writes the media and I-frame playlists; the master is
 written by `packager/hls.py`. It keeps shaka's CODECS (read from the
 bitstreams), RESOLUTION, LANGUAGE and I-frame lines, and computes the rest:
