@@ -82,7 +82,7 @@ from typing import Any, TypeVar
 
 import structlog
 
-from . import hdr10, hls, regions
+from . import fragments, hdr10, hls, regions
 from . import libv2_records as rec
 from .fonts import font_format, font_names
 from .machine import STORAGE_WORDS, NotReady, make_below, make_folder, run_tool, storage_fails
@@ -5457,7 +5457,7 @@ def _reach(
 def _packaged_reach(playlist: Path, seconds: float) -> float:
     """The time of the latest packet of a package's rendition, read off its
     init section and last segments, joined; `seconds` where none is listed.
-    A playlist may say less than its segments hold (a variable frame rate).
+    A rendition that starts late ends later than its playlist adds up to.
     Not through the playlist: a seek in one fails in some ffmpeg versions."""
     def read() -> float:
         init, *segments = hls.playlist_uris(playlist.read_text())
@@ -5475,6 +5475,16 @@ def _packaged_reach(playlist: Path, seconds: float) -> float:
 
     what = "the package's own rendition can't be read"
     return _by_tool(what, playlist, _in_time(what, playlist, read))
+
+
+def _retime(playlist: Path) -> bool:
+    """fragments.retime of a video rendition's playlist; a storage that fails
+    its segments is waited for."""
+    try:
+        return fragments.retime(playlist)
+    except OSError as e:
+        _blame("the package's own rendition can't be read", e.strerror or "", playlist)
+        raise
 
 
 def _decodes_from(
@@ -5743,6 +5753,11 @@ def _run_shaka_packager(
     variants: list[hls.VideoVariant] = []
     for v in videos:
         uri = f"{v.rung.id}/playlist.m3u8"
+        # shaka's durations are decode times: written again where those
+        # are not when the pictures show (fragments.py).
+        if _retime(hls_dir / uri):
+            log.info("packager.playlist.retimed", rendition=v.rung.id,
+                     seconds=round(hls.playlist_stats(hls_dir / uri).duration, 3))
         stats = hls.playlist_stats(hls_dir / v.rung.id / "playlist.m3u8")
         attrs = shaka.video.get(uri, {})
         codecs = [c for c in attrs.get("CODECS", "").split(",") if c]

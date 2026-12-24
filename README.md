@@ -427,7 +427,8 @@ be discarded (what an edit list cuts off) or corrupt not counted. A hole before
 it counts, as a rendition keeps it. The original is read once more for that,
 and always for an MPEG stream (`.ts`, `.mpg`, `.vob`), which gives no length of
 its own. A rendition ends where its playlist says, or with its latest packet
-where that is later (a playlist may say less than its segments hold).
+where that is later (one that starts late adds up to less than where it
+ends).
 
 An MPEG stream is counted in parts, in the order of the file. Where its clock
 starts over (a time to decode at falls back by more than 1 s, as where
@@ -511,6 +512,20 @@ trickplay/  manifest.json  .complete
 .next/                                  a run's staging folder, same layout
 hls.old-<stamp>/ subs.old-<stamp>/ …    replaced, until its grace period ends
 ```
+
+**A video playlist's durations** are when its pictures show. shaka-packager
+writes each segment's `EXTINF` as the sum of its samples' durations, which
+are times to decode at; where pictures come at uneven times and are decoded
+out of their order (a variable frame rate, a last picture held long), those
+fall behind the times to show at, and the playlist added up to less than its
+segments hold (33 s of 39 s). Players take a title's length from the
+playlist and find a place by its durations. So where a segment's place, or
+the sum, is off by more than 0.5 s, the packager writes the durations again
+from the segments' own times (`packager.playlist.retimed`): each lasts to the
+start of the next, the last to its own end, and what an edit list hides is
+not counted. The segments are not touched, and the I-frame playlists are
+shaka's. A package made before keeps the durations it has until it is made
+again.
 
 **The video's start.** Every shaka-packager run has
 `--mp4_reset_initial_composition_offset_to_zero=false`. On the transcoder's
