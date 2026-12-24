@@ -201,6 +201,9 @@ def test_a_packaged_title_has_every_word_and_every_track(tmp_path: Path, monkeyp
     for s in subs:
         vtt = (root / s["path"]).read_text(encoding="utf-8")
         assert [c for c in _cues(vtt) if c[1]] == [c for c in CUES if c[1]]
+        # The record's numbers, counted from the file: every line with text
+        # counts as one (the cue of breaks alone, where written, as empty).
+        assert s["cues"] - s["emptyCues"] == 7 and s["emptyCues"] <= 1
         shown = _shown(root / s["hls"])
         for word in ("One", "Two", "Three", "Four", "Five", "Lines", "Six", "Last"):
             assert word in shown, f"{s['id']}: {word}"
