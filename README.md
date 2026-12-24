@@ -1044,6 +1044,41 @@ the metadata while one of them lacks it. The init segment of an SDR rung,
 an HLG one and every rung of an original without the metadata is
 shaka-packager's, byte for byte.
 
+**What a package says of itself.** The deletion gate of the library's
+records asks whether the package has what its original had, so the manifest
+says it, measured in the files the package has once they are written
+(`measured.py`), never taken from the original, its probe or what an encoder
+was asked for. The schemas repository's `library/v2` README defines each number:
+
+- `renditions.video[].startMs`, `.audio[].startMs`, `.audioSurround[].startMs`:
+  when the first picture is shown and when the sound itself is first heard, in
+  whole milliseconds on the package's clock, by the init section's edit list
+  and the boxes of the segments. What an encoder put in front of a sound is
+  added where no edit list hides it: 1024 samples of ffmpeg's AAC-LC, which
+  names itself in the first packet, 256 of a 5.1 the packager encoded, none of
+  one it copied (`mode`).
+- `renditions.video[].pictures`: the samples of all listed segments but those
+  the edit list hides whole, and those from before the cut of a cut MP4 with
+  B-frames, which its copy holds to be decoded and no edit list hides. The copy
+  gives each of those, and no other picture, one single tick (1/90000 s or
+  less) to be decoded in, and presents them all before the cut's own first
+  picture, whose time `startMs` is. Where only a part of that holds, neither
+  number is told.
+- `subtitles[].cues` and `.emptyCues`, and those of its `styled` script: how
+  many lines the file has and how many of them show nothing. Pictures (PGS,
+  VobSub) have `cues` alone.
+- `renditions.*[].durationMs`: how long the rendition's playlist says it is.
+
+What can't be told for certain is left out and logged
+(`packager.measured.left_out`), and the original then stays: a box that can't
+be read, a file that isn't there, an edit list with more in it than where the
+track starts, an AAC sound that doesn't name ffmpeg's encoder, a DVB subtitle;
+start and pictures of a rendition that begins with pictures of an open group
+whose key picture is gone, as a decoder may show them or not; `pictures` alone
+of one where a picture after the first gives way to the next in less than a
+millisecond, since counting it could hide that another is missing.
+0 always means that the file was read and has none.
+
 **Compatibility.** Rendition dirs stay `vN` / `aN`, so the existing
 playback routes serve every rung and both audio groups. `renditions.video[0]`
 is still the top rung. Before a ladder is enabled, the playback service
@@ -1450,7 +1485,36 @@ their fonts"): a styled original by the stream its subtitle was made from,
 a font by the original's attachment it was taken from
 (`sourceStreamIndex`), so the package's essence has `styledSubtitles` and
 `fonts` only when every styled stream and every font attachment of the
-source record is carried so.
+source record is carried so. What the manifest measured ("What a package says
+of itself") is in `package.json` under the same names. A version's also names
+the source it was made of (`sourceIds`) and keeps the transcoder's `scan` of
+the original's fields as `renditions.json` has it, which the gate asks for its
+count of the original's pictures.
+
+**Finished packages** get those numbers without an encode, from the files they
+have, and only when a person starts it:
+
+```
+python -m packager.finished_numbers <library root> [--items <id>,<id>] [--apply]
+```
+
+No worker, job or setting runs it. Without `--apply` it reads, says what it
+would write and what it can't tell, and writes nothing. It takes a version
+whose chain holds, whose state is `complete` and whose checksums aren't
+pending, holds every file it reads whole to its checksum, and writes
+`package.json` once more with the numbers added and nothing else changed
+(`createdAt` and `durationMs` neither), then the `.complete` that names it. A
+number that is there and differs, or a file that isn't the one its checksum
+names, is a conflict: reported, the package left as it is, exit code 1. Each
+file is put in place in one step, and a journal under
+`.work/migration/package-numbers/` says beforehand what is written: a run that
+is stopped leaves the old record, or one its `.complete` doesn't name, which
+no reader takes for finished and the next `--apply` completes. A lock beside the
+journal lets one run write at a time; on a file system without locks nothing is
+written. Whether a 5.1 was copied or encoded no record of a finished package
+says: the source record tells it by the stream's codec and channels, and where
+that doesn't, its start is left out. Whoever keeps the hash of a version's
+`package.json` or its `.complete` has to read them again.
 
 **HEVC only.** A v2 package's video is HEVC: the original's copied, or
 the transcoder's HEVC encode of it. A v0 in another codec fails the run;
@@ -1548,6 +1612,8 @@ src/packager/renditions.py  # reads the transcoder handoff (renditions.json)
 src/packager/packager.py    # ffmpeg remux + shaka-packager + trickplay + subtitles + fonts
 src/packager/fonts.py       # what a font attachment is, and the names it answers to
 src/packager/hls.py         # master playlist assembly + RFC 8216 bit rates
+src/packager/measured.py    # what a package says of itself: starts, pictures and lines, from its files
+src/packager/finished_numbers.py  # by hand: the same numbers for the finished packages of a library
 src/packager/machine.py     # what fails a run and is no title's fault: a full disk, a share that is gone
 src/packager/library.py     # library v2: staging, the chain, the renames into the record
 src/packager/records.py     # library v2: what source.json, version.json, package.json, extra.json say
