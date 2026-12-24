@@ -558,8 +558,6 @@ def _without_a_line(path: Path) -> None:
                     else re.sub(r"00:03\.000 --> .*\n.*\n\n?", "", text, count=1))
 
 
-@pytest.mark.skipif(not hasattr(pk, "_hidden_start"),
-                    reason="this packager refuses to copy a cut MP4's B pictures")
 @pytest.mark.parametrize("picture", [
     pytest.param(("-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-g", "100",
                   "-keyint_min", "100", "-sc_threshold", "0"), id="h264"),
