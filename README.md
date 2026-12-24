@@ -910,7 +910,11 @@ Windows-1252), converted to WebVTT by ffmpeg as the source's text
 tracks are, and written as `subs/N.vtt`, N counting on from the
 source's tracks, with the catalog's label as its `title` and
 `external: true`; from there on it is a subtitle track like the
-others. A file ffmpeg can't convert is left out, logged and named. A hard space, `\h` in an ASS or SSA
+others. A file ffmpeg can't convert is left out, logged and named. In an SRT
+file a line of spaces alone does not end the subtitle: what ffmpeg reads has
+it empty, and the file is left as it is. A source's SRT track in Matroska
+still ends at such a line, or at an empty one, and loses what follows:
+ffmpeg's decoder reads the track itself. A hard space, `\h` in an ASS or SSA
 script and `&nbsp;` in a WebVTT text, is a no-break space (U+00A0) in the
 `subs/N.vtt`, of a source's track or a file; a styled script keeps its `\h`.
 The two characters `\h` in the text of an SRT, `mov_text` or WebVTT subtitle

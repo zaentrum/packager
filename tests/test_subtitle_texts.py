@@ -1,6 +1,7 @@
-"""A subtitle's hard space, which came out in the WebVTT copy as the two
-characters \\h. The cases with real ffmpeg skip without it, the one that
-packages also without shaka-packager."""
+"""Two texts of a subtitle the WebVTT copy got wrong: a hard space, which
+came out as the two characters \\h, and the text after a line of spaces alone
+in an SRT file, which was lost. The cases with real ffmpeg skip without it,
+the one that packages also without shaka-packager."""
 
 from __future__ import annotations
 
@@ -80,6 +81,62 @@ def test_a_webvtt_files_no_break_space_is_one_and_its_backslash_h_stays(tmp_path
 def test_an_srt_files_backslash_h_is_its_own_text(tmp_path: Path) -> None:
     body = _srt(r"A\hB")
     assert _convert(tmp_path, "movie.en.srt", body.encode("utf-8")) == _webvtt(r"A\hB")
+
+
+# ------------------------------------------------ lines of spaces and tabs
+
+TIMED = "00:0{0},000 --> 00:0{0},800"
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(("body", "expected"), [
+    (_srt("First\n \nAfter", "Next"), ["First\nAfter", "Next"]),
+    # A line with a tab ended nothing before and does not now.
+    (_srt("First\n\t\nAfter", "Next"), ["First\n\t\nAfter", "Next"]),
+    (_srt("First\n \t\nAfter", "Next"), ["First\n\t\nAfter", "Next"]),
+    (_srt(" \nAfter", "Next"), ["After", "Next"]),
+    (_srt("First\n   \n \nAfter", "Next"), ["First\nAfter", "Next"]),
+    (_srt("First\n \n\nAfter", "Next"), ["First\nAfter", "Next"]),
+    (_srt("First\n\n \nAfter", "Next"), ["First\nAfter", "Next"]),
+    # Digits that no timing line follows are text.
+    (_srt("First\n \n2023\nmore", "Next"), ["First\n2023\nmore", "Next"]),
+    (_srt("First\n \n2023", "Next"), ["First\n2023", "Next"]),
+    # A subtitle of such a line alone: the cue it always was.
+    (_srt("First", " ", "Next"), ["First", "", "Next"]),
+    (_srt("First\n \nAfter", "Next").replace("\n", "\r\n"), ["First\nAfter", "Next"]),
+    (_srt("First\n \nAfter", "Next").replace("\n", "\r"), ["First\nAfter", "Next"]),
+    # Such a line between two subtitles still parts them, with a number line
+    # and without one.
+    (_srt("First", "Next").replace("\n\n", "\n  \n"), ["First", "Next"]),
+    ("1\n00:00:01,000 --> 00:00:01,800\nFirst\n \nAfter\n \n00:00:02,000 --> 00:00:02,800\nNext\n",
+     ["First\nAfter", "Next"]),
+    # Spaces before a number or a timing line, past the file's first (ffmpeg
+    # takes no file by such a first one): as before.
+    ("1\n00:00:01,000 --> 00:00:01,800\nFirst\n \nAfter\n \n  2\n"
+     "  00:00:02,000 --> 00:00:02,800\nNext\n", ["First\nAfter", "Next"]),
+], ids=["space", "tab", "space-tab", "first-line", "two", "then-empty", "after-empty",
+        "digits-and-text", "digits", "spaces-alone", "crlf", "cr", "separator", "no-number",
+        "indented"])
+def test_a_line_of_spaces_does_not_end_an_srt_subtitle(
+    tmp_path: Path, body: str, expected: list[str],
+) -> None:
+    got = _convert(tmp_path, "movie.en.srt", body.encode("utf-8"))
+    assert got == _webvtt(*expected)
+    # The record's numbers: every cue, and those that show nothing.
+    assert pk.measured.webvtt(got.encode("utf-8")) == (len(expected), expected.count(""))
+
+
+@needs_ffmpeg
+def test_in_a_legacy_code_page_too(tmp_path: Path) -> None:
+    body = _srt("Café\n \nAprès")
+    assert _convert(tmp_path, "movie.fr.srt", body.encode("cp1252")) == _webvtt("Café\nAprès")
+
+
+@needs_ffmpeg
+def test_moved_times_keep_the_text(tmp_path: Path) -> None:
+    body = _srt("First\n \nAfter")
+    got = _convert(tmp_path, "movie.en.srt", body.encode("utf-8"), shift=1.0)
+    assert got == "WEBVTT\n\n00:02.000 --> 00:02.800\nFirst\nAfter\n"
 
 
 # ----------------------------------------------------- the source's tracks

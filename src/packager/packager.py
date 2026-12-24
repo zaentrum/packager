@@ -5009,13 +5009,14 @@ def _convert_subtitle_file(f: _SubtitleFile, target: Path, utf8: Path,
     WebVTT encoder, as the source's own text tracks are, every time moved
     by `shift` seconds (a time then before 0 as it is: _SUBTITLE_TIMES).
     ffmpeg reads SRT, ASS/SSA and WebVTT by their content, and fails on a
-    file that is none of them. Returns the file's bytes, as the run's look
+    file that is none of them. What ffmpeg reads of an SRT text is what
+    _as_ffmpeg_reads makes of it. Returns the file's bytes, as the run's look
     read them (_looked_at). Raises OSError or PackageError."""
     f = _looked_at(f)
     if f.data is None:
         raise PackageError(f.unread or "not read")
     raw = f.data
-    utf8.write_text(_subtitle_text(raw, f.language), encoding="utf-8")
+    utf8.write_text(_as_ffmpeg_reads(_subtitle_text(raw, f.language)), encoding="utf-8")
     _run_ffmpeg_capturing(f"subtitle file {f.path.name}", [
         "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "warning",
         "-i", str(utf8), "-map", "0:s:0", "-c:s", "webvtt", "-f", "webvtt",
@@ -5033,6 +5034,33 @@ def _is_script(text: str) -> bool:
 
 def _is_webvtt(text: str) -> bool:
     return text.startswith("WEBVTT")
+
+
+# An SRT file's timing line.
+_SRT_TIMING = re.compile(r"\s*-?\d+:\d+:\d+[,.]\d+\s*-->")
+
+
+def _as_ffmpeg_reads(text: str) -> str:
+    """A subtitle file's text (\\n line ends) as the conversion reads it. A
+    script or a WebVTT text is read as it is. In any other, SRT, a line of
+    spaces alone that more of the same subtitle's text follows is empty:
+    ffmpeg's decoder ends a subtitle's text at such a line, and what follows
+    is lost, while its reader leaves an empty one out. A line with a tab ends
+    nothing. One that the next subtitle or the file's end follows stays: what
+    ffmpeg writes then is what it always wrote."""
+    if _is_script(text) or _is_webvtt(text):
+        return text
+    lines = text.split("\n")
+    first = second = ""     # the next two lines with anything on them
+    for i in reversed(range(len(lines))):
+        line = lines[i]
+        if line.strip():
+            first, second = line, first
+        elif (line and not line.strip(" ") and first and not _SRT_TIMING.match(first)
+              # A number before a timing line is the next subtitle's.
+              and not (first.strip().isdigit() and _SRT_TIMING.match(second))):
+            lines[i] = ""
+    return "\n".join(lines)
 
 
 def _styled_file(raw: bytes, language: str, target: Path, shift: float = 0.0) -> bool:
