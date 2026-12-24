@@ -290,12 +290,18 @@ MANY = [(i * 3 - 30, i * 3 - 36, i < 10) for i in range(12)]
 LATE = [(-3000, -4300, True), (0, -4000, False), (-300, -3700, True), (900, 500, False)]
 
 
-@pytest.mark.parametrize("pictures", [MANY, LATE], ids=["too-many", "decoded-late"])
+# A hidden picture is the last one decoded before the first shown one is
+# presented: none comes after it to be decoded.
+LAST = [(-3000, -4300, True), (0, -4000, False), (-100, -3700, True)]
+
+
+@pytest.mark.parametrize("pictures", [MANY, MANY[7:], LATE, LAST],
+                         ids=["too-many", "one-too-many", "decoded-late", "hidden-last"])
 def test_hidden_pictures_that_cant_be_passed_on_are_told(
     pictures: list[tuple[int, int, bool]],
 ) -> None:
-    with pytest.raises(pk.PackageError, match="can't be passed on: check or replace the "
-                                              "original, or convert it"):
+    with pytest.raises(pk.PackageError, match="hidden before the source's start can't be packaged: "
+                                              "check or replace the original, or convert it"):
         pk._squeeze(0, Fraction(1, 90000), _listing(pictures), 0.0)
 
 
@@ -303,9 +309,169 @@ def test_as_many_as_fit_are_passed_on() -> None:
     assert pk._squeeze(0, Fraction(1, 90000), _listing(MANY[8:]), 0.0).startswith("setts=")
 
 
-def _edited(src: Path, out: Path, edits: list[tuple[float, float]]) -> Path:
+def test_prescaled_expressions_count_in_the_copys_ticks() -> None:
+    """ffmpeg 8.1 and later: every time the filter reads is then in the
+    copy's time base, ten ticks to one of the source's here."""
+    listed = _listing([(-600, -800, True), (-300, -700, True), (0, -600, False),
+                       (300, -500, False)])
+    before, after = (pk._squeeze(0, Fraction(1, 9000), listed, 0.0, prescale=prescale)
+                     .replace("\\,", ",") for prescale in (False, True))
+    assert before.startswith("setts=time_base=1/90000:")
+    assert after.startswith("setts=prescale=1:time_base=1/90000:")
+    for said in ("(STARTPTS+60)*10", "lt(PTS-STARTPTS,60)", "round((PTS-STARTPTS)/10)",
+                 "(STARTDTS+20)*10", "PTS*10", "DTS*10", "duration=DURATION*10"):
+        assert said in before
+    for said in ("(STARTPTS+600)*1", "lt(PTS-STARTPTS,600)", "round((PTS-STARTPTS)/100)",
+                 "(STARTDTS+200)*1", "PTS*1", "DTS*1", "duration=DURATION*1"):
+        assert said in after
+
+
+@pytest.mark.parametrize(("said", "prescales"), [
+    ("  -pts  <string>\n", False), ("  -prescale  <boolean>\n", True)])
+def test_whether_setts_prescales_is_asked_of_ffmpeg(
+    said: str, prescales: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pk, "run_tool", lambda cmd, **_: subprocess.CompletedProcess(
+        cmd, 0, said, ""))
+    assert pk._setts_prescales() is prescales
+
+
+@pytest.mark.parametrize(("container", "flags", "read", "taken"), [
+    pytest.param("mov,mp4,m4a,3gp,3g2,mj2", "KD_", True, True, id="hidden-key"),
+    pytest.param("mov,mp4,m4a,3gp,3g2,mj2", "K__", True, False, id="shown-key"),
+    pytest.param("mov,mp4,m4a,3gp,3g2,mj2", "_D_", True, False, id="hidden-no-key"),
+    pytest.param("matroska,webm", "KD_", False, False, id="not-an-mp4"),
+])
+def test_only_a_hidden_key_picture_first_in_an_mp4_is_taken(
+    container: str, flags: str, read: bool, taken: bool, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = []
+    said = f"pts_time=-1.000000|dts_time=-1.080000|flags={flags}\n"
+    monkeypatch.setattr(pk, "run_tool", lambda cmd, **_: asked.append(cmd)
+                        or subprocess.CompletedProcess(cmd, 0, said, ""))
+    monkeypatch.setattr(pk, "_source_packets", lambda *_: "setts=pts=PTS")
+    monkeypatch.setattr(pk, "_setts_prescales", lambda: False)
+    probe = pk._Probe(container=container, duration_ms=7000,
+                      video={"index": 0, "time_base": "1/12800"}, audio=[], subtitles=[],
+                      video_index=0)
+
+    assert bool(pk._hidden_start(tmp_path / "source", probe, 0.0)) is taken
+    assert bool(asked) is read
+
+
+def _mid_group(tmp_path: Path) -> Path:
+    """An MP4 that begins inside a group of pictures: a stream copy, from CUT,
+    of the clip as a transport stream, what comes before its first key picture
+    kept."""
+    whole = _whole(tmp_path / "whole.mp4")
+    stream, out = tmp_path / "whole.ts", tmp_path / "mid.mp4"
+    _ff("-i", whole, "-map", "0:v", "-map", "0:a", "-c", "copy", stream)
+    _ff("-ss", CUT, "-i", stream, "-map", "0:v", "-map", "0:a", "-c", "copy", "-copyinkf", out)
+    return out
+
+
+@REAL
+@pytest.mark.parametrize(("edits", "hidden"), [
+    pytest.param(None, 2, id="2-hidden"),
+    pytest.param([(7.0, 0.92)], 21, id="21-hidden"),
+    pytest.param([(4.0, 0.12)], None, id="end-trimmed"),
+])
+def test_a_file_that_begins_with_no_key_picture_is_copied_as_ever(
+    edits: list[tuple[float, float]] | None, hidden: int | None, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ffmpeg's copy leaves out what comes before the first key picture, so
+    such a file needs nothing, and the filter's numbers would be wrong."""
+    src = _mid_group(tmp_path)
+    if edits:
+        src = _edited(src, tmp_path / "edited.mp4", edits)
+    flags = [f for _, _, f in _video_packets(src)]
+    assert "D" in flags[0] and "K" not in flags[0], flags[0]
+    assert hidden is None or sum("D" in f for f in flags) == hidden
+
+    assert pk._hidden_start(src, pk._ffprobe(src), 0.0) == ""
+    _, root = _package(tmp_path, monkeypatch, src, None)
+    video, sound = (_joined(root / "hls" / name) for name in ("v0", "a0"))
+    until = 4.0 if hidden is None else SECONDS
+    shown = [t for t in _flashes(src) if t < until]
+    assert shown, "no flash to measure by"
+    assert [t for t in _flashes(video) if t < until] == pytest.approx(shown, abs=WITHIN)
+    assert [t for t in _beeps(sound) if t < until] == pytest.approx(
+        [t for t in _beeps(src) if t < until], abs=WITHIN)
+
+
+@REAL
+def test_a_cut_file_whose_picture_starts_late_counts_from_its_picture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two seconds with no picture, then the cut: the package's 0 is the first
+    picture of the cut, and the captions keep their places to it."""
+    late = 2.0
+    src = _edited(_cut(_whole(tmp_path / "whole.mp4")), tmp_path / "late.mp4",
+                  [(late, None), (SECONDS - CUT, 1.08)])
+    first = _video_packets(src)[0]
+    assert "D" in first[2] and 0 < first[0] < late and first[0] != first[1], first
+    _, root = _package(tmp_path, monkeypatch, src, None)
+
+    shown = [n / FPS - CUT for n in FLASHES if n / FPS >= CUT]
+    assert [t for t in _flashes(_joined(root / "hls" / "v0")) if t >= BRIEF] == pytest.approx(
+        shown, abs=WITHIN)
+    # The list moves the picture alone: the file's captions are still where
+    # the cut put them, `late` before the picture's.
+    assert [start for start, _ in _cues(root / "subs" / "0.vtt")] == pytest.approx(
+        [t - late for t in shown if t >= late], abs=WITHIN)
+
+
+@REAL
+def test_a_cut_mp4_with_uneven_picture_times_gives_each_picture_its_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One picture left out just before the group the cut falls into, which
+    puts a gap of two first among its decode times, and one held before the
+    last two, so that the playlist's durations are written again
+    (fragments.py): the last picture still lasts one picture's length, not a
+    tick."""
+    uneven = tmp_path / "uneven.mp4"
+    _ff("-i", _whole(tmp_path / "whole.mp4"), "-map", "0", "-vf",
+        "select='not(eq(n\\,98))*(lt(t\\,10.6)+gte(t\\,11.92))'", "-fps_mode", "vfr",
+        "-enc_time_base", "1/12800", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2",
+        "-g", "250", "-sc_threshold", "0", "-force_key_frames", "expr:gte(t,n_forced*2)",
+        "-pix_fmt", "yuv420p", "-c:a", "copy", "-c:s", "copy", uneven)
+    src = _shaped(_cut(uneven))
+    decoded = [at for _, at, _ in _video_packets(src)]
+    assert decoded[1] - decoded[0] > 1.5 * (decoded[2] - decoded[1])
+    _, root = _package(tmp_path, monkeypatch, src, None)
+
+    assert _holds_its_places(root, CUT) == ["v0"]
+    before = sum("D" in flags for _, _, flags in _video_packets(src))
+    times = sorted(t for t, _, _ in _video_packets(_joined(root / "hls" / "v0")))
+    assert len(set(times)) == len(times) == len(_video_packets(src))
+    assert times[before] < BRIEF
+    # The playlist ends where the last picture does, one picture after it.
+    assert sum(_extinf(root / "hls" / "v0" / "playlist.m3u8")) == pytest.approx(
+        times[-1] + 1 / FPS, abs=WITHIN)
+
+
+@REAL
+def test_a_copy_longer_than_its_source_is_not_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A filter that counts the copy's times otherwise than meant: every tool
+    ends well, and the package is eight times the file."""
+    src = _whole(tmp_path / "whole.mp4")
+    monkeypatch.setattr(pk, "_hidden_start",
+                        lambda *_: "setts=pts=PTS*8:dts=DTS*8:duration=DURATION*8")
+    with pytest.raises(pk.PackageError, match=r"longer than its source: v0 holds 9\d\.\d s of "
+                                              r"12\.0 s: check or replace the original"):
+        _package(tmp_path, monkeypatch, src, None)
+    assert not list((tmp_path / "packages").rglob(".complete"))
+
+
+def _edited(src: Path, out: Path, edits: list[tuple[float, float | None]]) -> Path:
     """`src` (its moov last, as ffmpeg writes it) with these edits for its
-    picture: (seconds shown, from seconds into its media)."""
+    picture: (seconds shown, from seconds into its media; None for a time with
+    no picture)."""
     data = src.read_bytes()
 
     def boxes(start: int, end: int):
@@ -327,7 +493,8 @@ def _edited(src: Path, out: Path, edits: list[tuple[float, float]]) -> Path:
     [mvhd] = inside(moov, b"mvhd")
     movie = struct.unpack_from(">I", data, mvhd[0] + 20)[0]
     [edts] = inside(video, b"edts")
-    rows = b"".join(struct.pack(">Ii", round(shown * movie), round(media * scale))
+    rows = b"".join(struct.pack(">Ii", round(shown * movie),
+                                -1 if media is None else round(media * scale))
                     + b"\x00\x01\x00\x00" for shown, media in edits)
     elst = struct.pack(">I4sII", 16 + len(rows), b"elst", 0, len(edits)) + rows
     new = struct.pack(">I4s", 8 + len(elst), b"edts") + elst
@@ -346,8 +513,8 @@ def test_a_package_that_would_show_what_the_file_hides_is_not_made(
     edits: list[tuple[float, float]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     src = _edited(_cut(_whole(tmp_path / "whole.mp4")), tmp_path / "edited.mp4", edits)
-    with pytest.raises(pk.PackageError, match="hides pictures among or after those it shows.*"
-                                              "check or replace the original"):
+    with pytest.raises(pk.PackageError, match="leaves out pictures at its end or in its middle.*"
+                                              "check or replace the original, or convert it"):
         _package(tmp_path, monkeypatch, src, None)
     assert not list((tmp_path / "packages").rglob(".complete"))
 
