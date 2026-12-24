@@ -1,7 +1,8 @@
 """Healthy films whose lengths a header or a playlist gets wrong are packaged:
 an MP4 cut by an edit list, a picture held for long, pictures at uneven times.
-Every quality of a title then ends together, and each playlist says where its
-segments are. A package that lacks a part of its film is still refused."""
+Every quality of a title is then as long as the others, and each playlist says
+where its segments are. A package that lacks a part of its film is still
+refused."""
 
 from __future__ import annotations
 
@@ -48,10 +49,13 @@ def _cut(tmp_path: Path, *to: str) -> Path:
     return out
 
 
-def _handoff(tmp_path: Path, src: Path, *cut: str, keep: str = "") -> Path:
+def _handoff(
+    tmp_path: Path, src: Path, *cut: str, keep: str = "", times: tuple[str, ...] = (),
+) -> Path:
     """What a transcoder hands over of `src`: v0 with the sound, and a lower
     rung, pictures decoded out of their order. `cut` ("v" or "a") names a
-    track that holds only what `keep` selects, closed up."""
+    track that holds only what `keep` selects, closed up. `times`: how v0's
+    file is written."""
     inbox = tmp_path / "_inbox" / ITEM
     inbox.mkdir(parents=True)
     encode = ["-c:v", "libx264", "-preset", "ultrafast", "-bf", "3", "-fps_mode", "passthrough",
@@ -59,8 +63,8 @@ def _handoff(tmp_path: Path, src: Path, *cut: str, keep: str = "") -> Path:
     picture = ["-vf", f"select='{keep}',setpts=N/25/TB"] if "v" in cut else []
     sound = (["-af", f"aselect='{keep}',asetpts=N/SR/TB", "-c:a", "aac"] if "a" in cut
              else ["-c:a", "copy"])
-    _ff("-i", src, "-map", "0:v", "-map", "0:a", *picture, *encode, *sound, "-f", "matroska",
-        inbox / "prepared.mkv")
+    _ff("-i", src, "-map", "0:v", "-map", "0:a", *picture, *encode, *sound, *times, "-f",
+        "matroska", inbox / "prepared.mkv")
     lower = ["-vf", f"select='{keep}',setpts=N/25/TB,scale=160:90" if "v" in cut
              else "scale=160:90"]
     _ff("-i", src, "-map", "0:v", *lower, *encode, "-an", "-f", "matroska", inbox / "v1.mkv")
@@ -86,17 +90,40 @@ HEALTHY = {
 }
 
 
+def _sound_times(path: Path) -> tuple[float, float]:
+    """The first and the last moment of a file's sound."""
+    listed = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+         "packet=pts_time,duration_time", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True, check=True)
+    spans = [[float(x) for x in line.split(",")[:2]] for line in listed.stdout.split()]
+    return min(at for at, _ in spans), max(at + lasts for at, lasts in spans)
+
+
+# A handoff's sound holds what an edit list hid. ffmpeg 7.1 moves it up to 0,
+# the picture with it; told not to (as later versions do by themselves), it
+# stays before 0.
+KEPT_HIDDEN = "hidden-before-0"
+CASES = [(name, how) for name in HEALTHY for how in ("handoff", "as-it-is")]
+CASES += [(name, KEPT_HIDDEN) for name in ("start-cut-mp4", "both-ends-cut-mp4")]
+
+
 @REAL
-@pytest.mark.parametrize("transcoded", [True, False], ids=["handoff", "as-it-is"])
-@pytest.mark.parametrize("name", HEALTHY)
+@pytest.mark.parametrize(("name", "how"), CASES, ids=[f"{n}-{h}" for n, h in CASES])
 def test_a_healthy_film_is_packaged_and_its_playlists_say_where_it_is(
-    name: str, transcoded: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    name: str, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     make, picture, sound = HEALTHY[name]
     src = make(tmp_path)
-    inbox = _handoff(tmp_path, src) if transcoded else None
+    inbox = None
+    if how != "as-it-is":
+        times = ("-avoid_negative_ts", "disabled") if how == KEPT_HIDDEN else ()
+        inbox = _handoff(tmp_path, src, times=times)
+        # The package holds the sound it is handed, from 0 on.
+        first, sound = _sound_times(inbox / "prepared.mkv")
+        assert how != KEPT_HIDDEN or first < -0.5
     _, root = _package(tmp_path, monkeypatch, src, inbox)
-    rungs = ["v0", "v1"] if transcoded else ["v0"]
+    rungs = ["v0", "v1"] if inbox else ["v0"]
     lengths = {r: hls.playlist_stats(root / "hls" / r / "playlist.m3u8").duration for r in rungs}
     for rung, length in lengths.items():
         assert length == pytest.approx(picture, abs=0.2), rung
@@ -108,7 +135,7 @@ def test_a_healthy_film_is_packaged_and_its_playlists_say_where_it_is(
         starts = [max(s, 0.0) for s in _segment_starts(root / "hls" / rung)]
         assert [sum(said[:n]) for n in range(len(said))] == pytest.approx(
             [s - starts[0] for s in starts], abs=0.2), rung
-    assert max(lengths.values()) - min(lengths.values()) < 0.1         # they end together
+    assert max(lengths.values()) - min(lengths.values()) < 0.1         # as long as each other
     assert hls.playlist_stats(root / "hls" / "a0" / "playlist.m3u8").duration == pytest.approx(
         sound, abs=0.2)
 
