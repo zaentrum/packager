@@ -38,7 +38,8 @@ def _film(path: Path, picture: int = 20, sound: int = 20, *pictures: str) -> Pat
 def _cut(tmp_path: Path, *to: str) -> Path:
     """An MP4 cut between two key frames, without an encode: what comes before
     the cut stays in the file, and an edit list hides it. Its pictures are
-    decoded in their order: shaka packages no copy of one that is not."""
+    decoded in their order, so a copy keeps the list (test_cut_start_real.py
+    has one whose pictures are not)."""
     whole, out = tmp_path / "whole.mp4", tmp_path / "cut.mp4"
     _ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=20",
         "-f", "lavfi", "-i", "sine=duration=20:sample_rate=48000", *FILM, "-bf", "0", whole)

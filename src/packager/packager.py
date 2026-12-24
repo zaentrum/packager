@@ -78,6 +78,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from fractions import Fraction
 from functools import cache, partial
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -914,6 +915,11 @@ def build_package(
     # Stage everything through ffmpeg: shaka-packager doesn't encode
     # audio — it only packages — and doesn't read MKV for HEVC/H.264.
     # Subtitles are extracted next to the package.
+    # v0 as a cut MP4: what its copy needs for the pictures hidden at its start.
+    hidden_start = _hidden_start(src, probe, _zero_of(
+        inputs.primary.timeline, inputs.timestamp_offset, probe))
+    if hidden_start:
+        log.info("packager.hidden_start", path=str(src))
     with tempfile.TemporaryDirectory(prefix=f"pkg-{item_id}-") as tmp:
         tmpdir = Path(tmp)
         packaging_source, audio_meta, surround_meta = _prepare_source(
@@ -925,6 +931,7 @@ def build_package(
             timeline=inputs.primary.timeline,
             ts_offset=inputs.timestamp_offset,
             stereo_loudness=options.stereo_loudness,
+            hidden_start=hidden_start,
         )
         stereo = _stereo_loudness_of(audio_meta, options.stereo_loudness)
         videos = [_StagedVideo(inputs.primary, packaging_source, probe)]
@@ -943,6 +950,7 @@ def build_package(
             timeline=inputs.primary.timeline,
             ts_offset=inputs.timestamp_offset,
             left_out=subs_left_out,
+            hidden_start=bool(hidden_start),
         )
         converted = _convert_subtitle_files(
             sub_files, stage / "subs", tmpdir,
@@ -1842,10 +1850,14 @@ class _Origin:
     copyts: bool = False
     offset: float = 0.0
     lead: float = 0.0
+    # An MP4 read with its edit list as a plain shift of each track's times
+    # (_extract_subtitles, a hidden start).
+    shifted: bool = False
 
     @property
     def input_args(self) -> list[str]:
-        return ["-copyts"] if self.copyts else []
+        edits = ["-advanced_editlist", "0"] if self.shifted else []
+        return [*edits, *(["-copyts"] if self.copyts else [])]
 
     @property
     def output_args(self) -> list[str]:
@@ -2380,6 +2392,7 @@ def _prepare_source(
     timeline: str = "normalize",
     ts_offset: float = 0.0,
     stereo_loudness: float | None = None,
+    hidden_start: str = "",
 ) -> tuple[Path, list[dict[str, Any]], list[dict[str, Any]]]:
     """Return an MP4 shaka-packager can consume (v0 video stream-copied,
     then one AAC stereo track per source audio track, then the 5.1
@@ -2444,9 +2457,9 @@ def _prepare_source(
         "-i", src_input,
         "-map", vmap,
         "-c:v", "copy",
+        *_video_filters(hevc_args, hidden_start),
     ]
     if hevc:
-        args += hevc_args
         # Tag HEVC as hvc1 so MP4 readers (and shaka-packager) recognise
         # the codec — many MKV→MP4 muxers leave it as hev1, which some
         # tools then reject. ONLY for HEVC sources; forcing it on H.264
@@ -2690,6 +2703,132 @@ def _hevc_input(path: Path, stream_index: int | None, container: str, tmpdir: Pa
         log.warning("packager.hevc.start_mistimed", path=str(path), stream=stream_index)
     log.info("packager.hevc.in_band_parameter_sets", path=str(path), stream=stream_index)
     return str(path), ["-bsf:v", "hevc_mp4toannexb"]
+
+
+# An MP4 or MOV whose start was cut off without converting it keeps the whole
+# group of pictures the cut falls into, and its edit list hides those before
+# the cut. Where pictures are decoded out of their order, the first of them is
+# presented later than it is decoded, at a time before 0: shaka-packager refuses
+# such a track ("Unsupported negative pts"). And the list itself does not carry
+# a package: a player that plays through media source extensions drops a picture
+# before 0 and every one after it up to the next key picture, so what follows
+# the cut would be lost. So the copy of such a file hides nothing: each hidden
+# picture gets one tick of time, directly before the first one shown, and a
+# player decodes them and goes straight on (the setts filter, _squeeze). Every
+# picture's bytes and every shown picture's time stay, but the first one's,
+# which begins those few ticks later.
+_TICKS = 90000      # a second of the copy has at least this many
+
+
+def _hidden_start(path: Path, probe: _Probe, zero: float) -> str:
+    """The bitstream filter (_squeeze) a copy of the picture of the file at
+    `path` needs, "" for none: it needs one where its first picture is one the
+    file's edit list hides, before `zero` (_zero_of), and is presented later than
+    it is decoded.
+
+    Such a file is packaged only where what its edit list hides of the picture
+    is all before what it shows, as a cut at its start leaves it: a picture
+    hidden among or after the shown ones (an edit list that cuts the end too,
+    or a middle) would be shown by a package: PackageError."""
+    if "mov" not in probe.container.split(",") or probe.video_index is None:
+        return ""
+
+    def first() -> str:
+        return run_tool(
+            ["ffprobe", "-v", "error", "-select_streams", str(probe.video_index),
+             "-show_entries", "packet=pts_time,dts_time,flags", "-read_intervals", "%+#1",
+             "-of", "compact=p=0", str(path)], reads=(path,), capture_output=True, check=True,
+            text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=3600).stdout
+
+    what = "the source's first picture can't be read"
+    listed = _by_tool(what, path, _in_time(what, path, first))
+    said = dict(part.split("=", 1) for part in listed.partition("\n")[0].split("|") if "=" in part)
+    shown, decoded = _seconds(said.get("pts_time")), _seconds(said.get("dts_time"))
+    if not ("D" in said.get("flags", "") and shown is not None and decoded is not None
+            and shown < zero and shown != decoded):
+        return ""
+    tick = Fraction(str(probe.video.get("time_base")))
+    return _source_packets(path, zero, partial(_squeeze, probe.video_index, tick))
+
+
+def _squeeze(index: int, tick: Fraction, lines: Iterable[str], _zero: float) -> str:
+    """The setts filter for stream `index`, its times in ticks of `tick`
+    seconds, by ffprobe's listing of the file's packets (_source_packets): the
+    pictures it marks as discarded get one tick each of the copy's finer time
+    base, in the order they are presented in, and the first one shown follows
+    them. PackageError where one of them is presented after a shown picture."""
+    # (presented, decoded, hidden) of every picture decoded before the first
+    # shown one is presented: no hidden picture can come later.
+    head: list[tuple[int, int, bool]] = []
+    hidden_until, shown_from = -math.inf, math.inf
+    for line in lines:
+        said = dict(part.split("=", 1) for part in line.strip().split("|") if "=" in part)
+        shown, decoded = _seconds(said.get("pts_time")), _seconds(said.get("dts_time"))
+        if said.get("stream_index") != str(index) or shown is None or decoded is None:
+            continue
+        pts, dts = round(shown / tick), round(decoded / tick)
+        hidden = "D" in said.get("flags", "")
+        if not head or head[-1][1] < shown_from:
+            head.append((pts, dts, hidden))
+        if hidden:
+            hidden_until = max(hidden_until, pts)
+        else:
+            shown_from = min(shown_from, pts)
+    if not hidden_until < shown_from < math.inf:
+        raise PackageError(
+            "the source's edit list hides pictures among or after those it shows, which a "
+            "package would show: check or replace the original, or cut it at its start alone")
+
+    last = max(i for i, (_, _, hidden) in enumerate(head) if hidden)
+    first_pts, first_dts, _ = head[0]
+    # The shortest time between two decode times: two pictures presented that
+    # far apart or further get two places.
+    step = min(b[1] - a[1] for a, b in pairwise(head[:last + 2]) if b[1] > a[1])
+    places = [round((pts - first_pts) / step) for pts, _, hidden in head if hidden]
+    lowest = min(places)        # below 0 for a picture presented before the key picture
+    span = int(shown_from) - first_pts
+    count = round(span / step) - lowest
+    finer = max(1, math.ceil(_TICKS * tick))
+    # The hidden pictures' ticks must end before the second shown picture, and
+    # their decode times lie before the next picture's, which must be no later
+    # than the first shown one is presented (as it is wherever decode times
+    # follow the times presented at).
+    resume = head[last + 1][1]
+    if count >= step * finer or resume > shown_from:
+        raise PackageError(
+            "the pictures the source's edit list hides can't be passed on: check or replace the "
+            "original, or convert it")
+    # Up to the last hidden picture the decode times are a tick apart, but a
+    # shown one among them keeps its own.
+    kept = "".join(f"-lte(N,{i})*{(head[i + 1][1] - head[i][1]) * finer - 1}"
+                   for i in range(last + 1) if not head[i][2])
+    since = "PTS-STARTPTS"
+    start = f"(STARTPTS+{span})*{finer}"
+    # The key picture first: a picture presented before it in the file (a
+    # leading one, of an open group, which no later picture refers to) takes a
+    # tick after it. A player that plays through media source extensions drops
+    # a group whose key picture is not presented first.
+    place = (f"round(({since})/{step})"
+             f"+if(lt({since},0),{1 - lowest},gt({since},0)*{-lowest})")
+    expressions = {
+        "time_base": str(tick / finer),
+        "pts": (f"if(lt({since},{span}),{start}+{place},"
+                f"if(lt({since},{span + 1}),{start}+{count},PTS*{finer}))"),
+        "dts": (f"if(lt(N,{last + 1}),(STARTDTS+{resume - first_dts})*{finer}"
+                f"-({last + 1}-N){kept},DTS*{finer})"),
+        "duration": f"DURATION*{finer}",
+    }
+    return "setts=" + ":".join(f"{name}={value}".replace(",", "\\,")
+                               for name, value in expressions.items())
+
+
+def _video_filters(hevc_args: list[str], squeeze: str) -> list[str]:
+    """The bitstream filters of a video copy: `hevc_args` (_hevc_input's), and
+    `squeeze` (_hidden_start). One -bsf:v takes them all: of two, ffmpeg takes
+    the last."""
+    if not squeeze:
+        return hevc_args
+    return ["-bsf:v", ",".join([*hevc_args[1:], squeeze])]
 
 
 def _run_copy(label: str, args: list[str], used: str, path: Path, made: Path,
@@ -3840,6 +3979,7 @@ def _extract_subtitles(
     timeline: str = "normalize",
     ts_offset: float = 0.0,
     left_out: list[str] | None = None,
+    hidden_start: bool = False,
 ) -> list[dict[str, Any]]:
     """Extract every embedded subtitle stream as a sidecar file in
     `subs_dir/`. Text codecs (subrip, ass, mov_text, etc) get
@@ -3901,7 +4041,14 @@ def _extract_subtitles(
     timeout = min(_SUBS_TIMEOUT + _SUBS_TIMEOUT_PER_SECOND * max(probe.duration_ms, 0) / 1000,
                   _SUBS_TIMEOUT_MAX)
     def origin(*cs: _Sidecar) -> _Origin:
-        # A run's origin, by the streams it reads.
+        # A run's origin, by the streams it reads. A cut MP4 (hidden_start):
+        # ffmpeg reads the captions of one as if the cut fell where the caption
+        # over it ends, every later one that much early. With the edit list a
+        # plain shift and the timestamps kept, each is at the time a player
+        # presents it.
+        if hidden_start:
+            return _Origin(copyts=True, offset=_raw_shift(timeline, ts_offset, probe),
+                           shifted=True)
         return _origin(timeline, ts_offset, probe, [probe.subtitles[c.index] for c in cs])
 
     together = [c for c in sidecars if c.one_pass]
@@ -5178,16 +5325,23 @@ def _shaka_command(
     ]
 
 
+# shaka-packager's words for a track whose first sample is presented before 0
+# and later than it is decoded (_hidden_start).
+_REFUSED_START = "Unsupported negative pts"
+
+
 def _run_shaka(cmd: list[str], cwd: Path, label: str) -> None:
     log.info("packager.shaka.start", label=label, cmd=cmd, cwd=str(cwd))
     t0 = time.monotonic()
     result = run_tool(cmd, cwd=str(cwd), capture_output=True, text=True,
                       stdin=subprocess.DEVNULL)
     if result.returncode != 0:
-        raise PackageError(
-            f"shaka-packager ({label}) exited {result.returncode}: "
-            f"{result.stderr.strip()[-500:]}"
-        )
+        said = (f"shaka-packager ({label}) exited {result.returncode}: "
+                f"{result.stderr.strip()[-500:]}")
+        if _REFUSED_START in result.stderr:
+            said = ("the picture begins before the film's start in a way that can't be "
+                    f"packaged: check or replace the original ({said})")
+        raise PackageError(said)
     log.info("packager.shaka.done", label=label, elapsed_s=round(time.monotonic() - t0, 1))
 
 
