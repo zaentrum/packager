@@ -288,8 +288,10 @@ def test_the_record_names_the_kept_track_s_own_stream(tmp_path: Path) -> None:
     assert package["fidelity"]["lossless"] is False
     assert [loss["detail"] for loss in package["fidelity"]["losses"]
             if loss["kind"] == "audio-dropped"] == ["1 of 2 audio track(s) not packaged"]
-    # The source's own word of the track that is gone: English.
-    assert "audioLanguages:en" in rec.deletion_gate([source["essence"]], package["essence"])
+    # The source's own word of the track that is gone, English, is none of
+    # the package's.
+    assert "en" in source["essence"]["audioLanguages"]
+    assert "en" not in package["essence"]["audioLanguages"]
 
 
 @REAL
@@ -300,8 +302,8 @@ def test_a_track_left_out_beside_one_like_it_has_no_rendition(tmp_path: Path) ->
     src = _original(tmp_path / "clip" / "incoming" / "Clip (2024)" / "Clip (2024).mkv",
                     first="ger", second="ger", channels=2, described=False)
     source, package, _vdir = _library_run(tmp_path, src, (1,), [1])
-    assert not [lost for lost in rec.deletion_gate([source["essence"]], package["essence"])
-                if "udio" in lost]
+    for key in ("audioLanguages", "maxAudioChannels"):
+        assert package["essence"][key] == source["essence"][key], key
     assert {a[3] for a in _streams_of(package)} == {2}
     assert package["fidelity"]["droppedSourceStreams"] == [1]
 
@@ -318,5 +320,7 @@ def test_a_package_without_sound_of_a_title_left_without(tmp_path: Path) -> None
     assert package["fidelity"]["droppedSourceStreams"] == [1, 2]
     assert [loss["detail"] for loss in package["fidelity"]["losses"]
             if loss["kind"] == "audio-dropped"] == ["2 of 2 audio track(s) not packaged"]
-    lost = rec.deletion_gate([source["essence"]], package["essence"])
-    assert {"maxAudioChannels", "audioLanguages:en", "audioLanguages:de"} <= set(lost), lost
+    assert {"de", "en"} <= set(source["essence"]["audioLanguages"])
+    assert source["essence"]["maxAudioChannels"] == 6
+    assert not package["essence"].get("audioLanguages")
+    assert not package["essence"].get("maxAudioChannels")
