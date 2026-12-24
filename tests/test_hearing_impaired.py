@@ -14,6 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from gate import lost
 
 from packager import hls, records
 from packager import libv2_records as rec
@@ -177,7 +178,7 @@ def test_the_record_makes_it_sdh_and_deleting_the_original_costs_nothing(
     assert package["essence"]["sdhSubtitleLanguages"] == ["de", "en", "fr", "it"]
     assert package["essence"]["sdhSubtitleLanguages"] == source["essence"]["sdhSubtitleLanguages"]
     assert package["essence"]["forcedSubtitleLanguages"] == ["es"]
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
 
 
 def test_an_encode_that_lost_the_captions_flag(
@@ -202,4 +203,4 @@ def test_an_encode_that_lost_the_captions_flag(
             for s in package["subtitles"]] == [
         (2, "dialogue", "assumed"), (3, "sdh", "disposition"), (4, "sdh", "disposition")]
     assert package["essence"]["sdhSubtitleLanguages"] == ["de", "en"]
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []

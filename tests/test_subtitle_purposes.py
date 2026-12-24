@@ -21,6 +21,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from gate import lost
 
 from packager import libv2_records as rec
 from packager import packager as pk
@@ -193,7 +194,7 @@ def test_a_track_the_source_record_calls_forced_by_its_content_is_forced(
     # The package carries every track, the short one forced, none default.
     assert _subtitles(package) == becomes
     assert package["essence"]["forcedSubtitleLanguages"] == [language]
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
 
 
 @pytest.mark.parametrize(("streams", "language"), [
@@ -205,7 +206,7 @@ def test_as_before_the_gate_named_the_forced_language_lost(
     source, package = _packaged(monkeypatch, tmp_path, _raw(streams))
     assert [s["forced"] for s in package["subtitles"]] == [False] * len(streams)
     assert package["essence"]["forcedSubtitleLanguages"] == []
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == [
+    assert lost(source["essence"], package["essence"]) == [
         f"forcedSubtitleLanguages:{language}"]
 
 
@@ -275,7 +276,7 @@ def test_the_essences_name_the_same_languages_for_the_tracks_a_package_carries(
             stream["purpose"] in FORCED, stream["purpose"] == "sdh"), s["id"]
         # forced exactly where the record logic calls the stream so.
         assert s["forced"] == (stream["purpose"] == "forced"), s["id"]
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
 
 
 def test_a_track_flagged_before_is_as_it_was(
@@ -321,7 +322,7 @@ def test_sdh_by_its_disposition_and_by_its_title(
         ("sdh", "title", False), ("sdh", "title", False), ("dialogue", "assumed", False)]
     assert package["essence"]["sdhSubtitleLanguages"] == ["en"]
     assert source["essence"]["sdhSubtitleLanguages"] == ["en"]
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
 
 
 def test_an_encode_that_kept_no_title_and_no_counts(
@@ -344,13 +345,13 @@ def test_an_encode_that_kept_no_title_and_no_counts(
         ("", True, "forced"), ("", False, "dialogue")]
     assert package["essence"]["sdhSubtitleLanguages"] == ["en"]
     assert package["essence"]["forcedSubtitleLanguages"] == ["de", "en"]
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
     # As before, the record read v0's tracks alone, and the gate kept the
     # original for each of them.
     with monkeypatch.context() as m:
         _as_before(m)
         source, package = _packaged(m, tmp_path / "before", original, v0)
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == [
+    assert lost(source["essence"], package["essence"]) == [
         "forcedSubtitleLanguages:de", "forcedSubtitleLanguages:en", "sdhSubtitleLanguages:en"]
 
 

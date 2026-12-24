@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zaentrum/schemas
-          ref: 392d01d3b93c7446952e36a7c71dc1987a4685aa
+          ref: aa78745f9f620f5c215b80b38c8092a7ef6aebb3
           path: .schemas
           persist-credentials: false
       - run: pip install -e '.[dev]'

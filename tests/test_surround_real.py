@@ -30,6 +30,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from gate import lost
 from test_library_real import Catalog, _catalogs_part, _validate
 
 from packager import hdr10, worker
@@ -323,7 +324,7 @@ def _v2(tmp_path: Path, film: Path, surround: str, **options: object) -> tuple[P
 
 
 def _gate(source: dict, package: dict) -> list[str]:
-    return rec.deletion_gate([source["essence"]], package["essence"])
+    return lost(source["essence"], package["essence"])
 
 
 def test_a_v2_record_carries_the_companions_and_validates(tmp_path: Path, films) -> None:

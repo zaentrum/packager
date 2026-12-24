@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from gate import lost
 
 from packager import extras, hls, library, worker
 from packager import libv2_records as rec
@@ -341,7 +342,7 @@ def test_a_subtitle_for_the_hard_of_hearing_by_its_disposition_alone(tmp_path: P
         ("sub2", None, "dialogue", "assumed")]
     assert package["essence"]["sdhSubtitleLanguages"] == ["en"]
     assert source["essence"]["sdhSubtitleLanguages"] == ["en"]
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
     media = [hls.parse_attributes(line.split(":", 1)[1])
              for line in (vdir / "hls" / "master.m3u8").read_text().splitlines()
              if line.startswith("#EXT-X-MEDIA:TYPE=SUBTITLES")]
@@ -409,7 +410,7 @@ def test_a_commentary_and_an_audio_description_by_their_disposition_alone(
     counts = ("commentaryTracks", "commentarySubtitles", "audioDescriptionTracks")
     assert {k: package["essence"][k] for k in counts} == {k: source["essence"][k] for k in counts} \
         == dict.fromkeys(counts, 1)
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
     media = [hls.parse_attributes(line.split(":", 1)[1])
              for line in (vdir / "hls" / "master.m3u8").read_text().splitlines()
              if line.startswith("#EXT-X-MEDIA:")]
@@ -478,7 +479,7 @@ def test_the_main_track_is_the_default_and_comes_first_in_its_language(tmp_path:
     assert [(a["sourceStreamIndex"], a["default"]) for a in surround] == [(2, True)]
     assert [(s["sourceStreamIndex"], s["purpose"]) for s in package["subtitles"]] == [
         (5, "sdh"), (6, "dialogue")]
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
     media = [hls.parse_attributes(line.split(":", 1)[1])
              for line in (vdir / "hls" / "master.m3u8").read_text().splitlines()
              if line.startswith("#EXT-X-MEDIA:")]

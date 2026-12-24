@@ -27,6 +27,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from gate import lost
 from test_hdr10 import CLLI, MDCV
 from test_library_real import Catalog, _catalogs_part, _has_x265, _validate
 
@@ -284,7 +285,7 @@ def test_a_copy_carries_the_originals_metadata_in_its_init_segment(
     assert hdr10.insert_boxes(shakas["v0"], ffmpegs) == init
     assert _played(vdir / "hls" / "v0", tmp_path) == (CLLI + MDCV, 96)
     assert source["essence"]["hdr10Metadata"] is package["essence"]["hdr10Metadata"] is True
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
     _validate(lib, hdr10=True)
 
 
@@ -308,14 +309,14 @@ def test_every_pq_rung_of_an_encode_carries_the_originals_metadata(
     # The package keeps the metadata its original had: deleting it costs
     # nothing.
     assert package["essence"]["hdr10Metadata"] is True
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
     assert "dynamic-range" not in [x["kind"] for x in package["fidelity"]["losses"]]
     _validate(lib, hdr10=True)
     # As it was, the encode's package lost it.
     _without_the_metadata(monkeypatch)
     _lib, _before, old, _source = _v2(tmp_path / "before", films["HDR10"], ladder=True)
     assert [v.get("hdr10Metadata") for v in old["renditions"]["video"]] == [None, None, None]
-    assert rec.deletion_gate([source["essence"]], old["essence"]) == ["hdr10Metadata"]
+    assert lost(source["essence"], old["essence"]) == ["hdr10Metadata"]
 
 
 def test_metadata_in_the_bitstream_alone_is_read_from_the_first_frames(
@@ -327,7 +328,7 @@ def test_metadata_in_the_bitstream_alone_is_read_from_the_first_frames(
     # The source record reads a stream's metadata from its container: this
     # one has none to lose, and the package's essence claims none.
     assert source["essence"]["hdr10Metadata"] is package["essence"]["hdr10Metadata"] is False
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
     _validate(lib, hdr10=True)
 
 
@@ -342,7 +343,7 @@ def test_what_the_container_leaves_out_comes_from_the_first_frames(
     assert [k for k, _ in _children(init)] == [b"hvcC", b"colr", b"clli", b"mdcv"]
     assert _played(vdir / "hls" / "v0", tmp_path)[0] == CLLI + MDCV
     assert source["essence"]["hdr10Metadata"] is package["essence"]["hdr10Metadata"] is True
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
     _validate(lib, hdr10=True)
 
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from gate import lost
 
 from packager import hls, records
 from packager import libv2_records as rec
@@ -168,7 +169,7 @@ def test_the_record_makes_them_so_and_deleting_the_original_costs_nothing(
     counts = ("commentaryTracks", "commentarySubtitles", "audioDescriptionTracks")
     assert {k: package["essence"][k] for k in counts} == {k: source["essence"][k] for k in counts} \
         == {"commentaryTracks": 3, "commentarySubtitles": 4, "audioDescriptionTracks": 3}
-    assert [x for x in rec.deletion_gate([source["essence"]], package["essence"])
+    assert [x for x in lost(source["essence"], package["essence"])
             if x in counts] == []
 
 
@@ -188,8 +189,8 @@ def test_without_the_marks_the_gate_names_them(monkeypatch: pytest.MonkeyPatch,
         SOURCE, ORIGINAL, 1, taken_at=NOW, taken_by="packager",
         library_path=f"Example Film (2024)/{ORIGINAL}", qh1="sha256:" + "0" * 64,
         probe=raw, probe_version="ffprobe test")
-    lost = rec.deletion_gate([source["essence"]], rec.package_essence(manifest, source["essence"]))
-    assert [x for x in lost if x in ("commentaryTracks", "commentarySubtitles",
+    named = lost(source["essence"], rec.package_essence(manifest, source["essence"]))
+    assert [x for x in named if x in ("commentaryTracks", "commentarySubtitles",
                                      "audioDescriptionTracks")] == [
         "audioDescriptionTracks", "commentarySubtitles", "commentaryTracks"]
 
@@ -215,7 +216,7 @@ def test_an_encode_that_lost_a_flag(monkeypatch: pytest.MonkeyPatch, tmp_path: P
         (1, "main", "assumed"), (2, "description", "disposition")]
     assert [(s["sourceStreamIndex"], s["purpose"], s["purposeFrom"])
             for s in package["subtitles"]] == [(3, "commentary", "disposition")]
-    assert rec.deletion_gate([source["essence"]], package["essence"]) == []
+    assert lost(source["essence"], package["essence"]) == []
 
 
 def test_the_master_marks_an_audio_description_and_never_autoselects_a_commentary() -> None:

@@ -27,9 +27,9 @@ from packager import library, records
 from packager import libv2_records as rec
 from packager.katalog import ClaimedItem
 
-# zaentrum/schemas 392d01d3b93c7446952e36a7c71dc1987a4685aa, tools/libv2_records.py
-SHA256 = "a7ad958d94d0eb6182b7428cd848170099f6fc4b8d24ea806d67fc2ab7cb92f9"
-LIBV2_RECORDS = 10
+# zaentrum/schemas aa78745f9f620f5c215b80b38c8092a7ef6aebb3, tools/libv2_records.py
+SHA256 = "249ab1530fd80f3c71c7e517a1811618d4650dd6c9584adb2d7d1a35efa98199"
+LIBV2_RECORDS = 20
 
 GOLDEN = Path(__file__).parent / "fixtures" / "libv2_records"
 ITEM = "f0f0f0f0-1111-4222-8333-444444444444"
