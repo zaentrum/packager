@@ -307,8 +307,10 @@ deletion gate keeps an original for.
 
 A package without sound is made only where the handoff names every sound track
 of the original. The step fails, with `re-encode it`, where `soundLeftOut` is
-not a list of whole numbers, names a stream that is no sound track of the
-original, or v0's sound tracks are not the others, in their order.
+not a list of whole numbers or names a stream that is no sound track of the
+original, and where v0's sound tracks are not as many as the others or differ
+from them, taken in their order, in codec or, where both files tell it, in
+channel count. Tracks alike in both are not told apart.
 
 **Made from the title's file.** `renditions.json` names the file the
 transcoder read by its size and quick hash (`source.sizeBytes`,
@@ -599,6 +601,7 @@ something:
 |---|---|
 | `end_missing=` | the renditions that lack the original's end, which can't be decoded: `v0:5390.0/5400.0s` |
 | `hdr10=` | `partial`: the original wasn't there, and v0 doesn't have both kinds |
+| `sound_left_out=` | the original's sound tracks the transcoder left out, by stream index: `stream1,stream2` |
 | `subs_no_rendition=` | the WebVTT subtitles (by id: `sub2`) that have no HLS rendition: shaka-packager could not make one. The sidecar `subs/N.vtt` is there |
 | `fonts_left_out=` | the attachments' file names (`streamN` without one), or `unread`: they couldn't be listed |
 | `subs_left_out=` | subtitle file names, and embedded tracks by their ids (`sub2`; `sub2.ass`: the styled original alone) |

@@ -468,8 +468,8 @@ class TitleGone(Exception):
 # What a package lacks that its title has, under the names a done step's
 # details give them, in their order; a file's name may hold anything, so the
 # names come last.
-LACKS = ("end_missing", "hdr10", "subs_no_rendition", "fonts_left_out", "subs_left_out",
-         "subs_missing")
+LACKS = ("end_missing", "hdr10", "sound_left_out", "subs_no_rendition", "fonts_left_out",
+         "subs_left_out", "subs_missing")
 
 
 def lacking(found: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -1090,6 +1090,7 @@ def build_package(
     found = {
         "end_missing": [name for name, _loss in unread],
         "hdr10": ["partial"] if hdr10_found is not None and hdr10_found.partial else [],
+        "sound_left_out": [f"stream{i}" for i in probe.left_out],
         # _package_text_tracks' mark, taken off the entries.
         "subs_no_rendition": [s["id"] for s in subtitle_meta if s.pop("_no_rendition", False)],
         "fonts_left_out": fonts_left_out,
@@ -1660,9 +1661,9 @@ def _check_left_out(
     """Refuse a handoff whose soundLeftOut doesn't say truly which of the
     original's sound v0 lacks: the package would lose sound unsaid, or give
     one track another's language. It may name sound streams of the original
-    alone, and v0's tracks have to be the others, in their order (the
-    transcoder copies each). A package without sound is one whose handoff
-    names them all."""
+    alone, and v0's tracks have to be the others, in their order, by codec
+    and, where both files tell it, by channels (the transcoder copies each).
+    A package without sound is one whose handoff names them all."""
     if original is None:
         raise PackageError("the handoff leaves sound out (soundLeftOut), and v0 is no encode of "
                            f"an original that is there: {remedy}")
@@ -1674,7 +1675,9 @@ def _check_left_out(
     if kept and not packaged.audio:
         had = ", ".join(_heard(_track_language(s)) for s in original.audio)
         raise PackageError(f"the package has no sound and its source has ({had}): {remedy}")
-    if [s.get("codec_name") for s in packaged.audio] != [s.get("codec_name") for s in kept]:
+    if ([s.get("codec_name") for s in packaged.audio] != [s.get("codec_name") for s in kept]
+            or any(a.get("channels") and b.get("channels") and a["channels"] != b["channels"]
+                   for a, b in zip(packaged.audio, kept, strict=True))):
         raise PackageError("v0's sound tracks are not the original's without those the handoff "
                            f"leaves out ({len(packaged.audio)} against {len(kept)}): {remedy}")
 
