@@ -192,6 +192,42 @@ def test_a_picture_is_shown_as_long_as_its_header_or_init_says(tmp_path: Path) -
     assert fragments.retime(playlist) and _durations(playlist) == [5.0]
 
 
+@pytest.mark.parametrize("before", [(), (0x02,), (0x01, 0x02)],
+                         ids=["alone", "description-index", "offset-and-index"])
+def test_a_default_duration_follows_what_the_fragment_header_holds_before_it(
+    before: tuple[int, ...], tmp_path: Path,
+) -> None:
+    """A base data offset (8 bytes) and a sample description index (4) stand
+    before the default duration, each only where the header's flags say so."""
+    fields = (struct.pack(">Q", 0) if 0x01 in before else b"") + (_u(1) if 0x02 in before else b"")
+    tfhd = _full("tfhd", 0, 0x020000 | 0x08 | sum(before), _u(1), fields, _u(3000))
+    segment = (_box("moof", _box("traf", tfhd, _full("tfdt", 0, 0, _u(0)),
+                                 _full("trun", 0, 0, _u(2)))) + _box("mdat", b""))
+    playlist = _rendition(tmp_path, [1.0], [segment])
+    assert fragments.retime(playlist) and _durations(playlist) == [6.0]
+
+
+def _long(data: bytes) -> bytes:
+    """A box with its size in 64 bits, as one of 4 GiB or more has to say it."""
+    size, kind = struct.unpack_from(">I4s", data)
+    return struct.pack(">I4sQ", 1, kind, size + 8) + data[8:]
+
+
+@pytest.mark.parametrize("where", ["init", "fragment", "media"])
+def test_a_box_that_says_its_size_in_64_bits_is_read(where: str, tmp_path: Path) -> None:
+    mdhd = _full("mdhd", 0, 0, _u(0, 0), _u(SCALE), _u(0))
+    init = (_box("ftyp", b"iso6") + _long(_box("moov", _long(_box("trak", _box("mdia", mdhd))))))
+    moof = _box("moof", _box("traf", _full("tfhd", 0, 0x020000, _u(1)),
+                             _full("tfdt", 0, 0, _u(0)),
+                             _full("trun", 0, 0x100, _u(1), _u(6000))))
+    # Media data ahead of the fragment has to be stepped over by its own size.
+    media = _box("mdat", b"\x00" * 32)
+    segment = (_long(media) + moof if where == "media" else
+               (_long(moof) if where == "fragment" else moof) + media)
+    playlist = _rendition(tmp_path, [1.0], [segment], init=init if where == "init" else None)
+    assert fragments.retime(playlist) and _durations(playlist) == [6.0]
+
+
 @pytest.mark.parametrize("segments", [
     [_segment(6000, [(6000, 0)]), _segment(0, [(6000, 0)])],     # the clock goes back
     [_segment(0, [(6000, 0)]), _box("mdat", b"x")],              # one says nothing
