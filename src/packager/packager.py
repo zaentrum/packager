@@ -5282,6 +5282,21 @@ def _said_seconds(probe: _Probe, stream: dict[str, Any]) -> float | None:
     return own if own is not None else probe.duration_ms / 1000 or None
 
 
+# What a container's reader says of a file that lacks bytes, or holds others
+# than its own.
+_DAMAGE_WORDS = ("file ended prematurely", "partial file",
+                 "invalid as first byte of an ebml number")
+
+
+def _says_damaged(stderr: object) -> str:
+    """Which of the reader's words for a damaged file are among what a tool
+    said; "" for none. Lines that repeat what a file says of itself don't
+    count."""
+    said = [line.lower() for line in str(stderr or "").splitlines()
+            if not line.startswith((" ", "\t"))]
+    return next((words for words in _DAMAGE_WORDS if any(words in line for line in said)), "")
+
+
 def _source_packets(
     path: Path, zero: float, of: Callable[[Iterable[str], float], T],
 ) -> T:
@@ -5293,12 +5308,15 @@ def _source_packets(
         def read() -> None:
             listing.seek(0)
             listing.truncate()
-            run_tool(
+            done = run_tool(
                 ["ffprobe", "-v", "error", "-show_entries",
                  "packet=stream_index,pts_time,dts_time,duration_time,flags", "-of",
                  "compact=p=0", str(path)], reads=(path,), stdout=listing,
                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                 check=True, stdin=subprocess.DEVNULL, timeout=3600)
+            if why := _says_damaged(done.stderr):
+                listing.seek(0, os.SEEK_END)
+                listing.write(f"damaged={why}\n")
 
         _by_tool("the source's packets can't be read", path,
                  _in_time("the source's packets can't be listed", path, read))
@@ -5309,12 +5327,65 @@ def _source_packets(
 @dataclass
 class _Listed:
     """A file's packets: where each stream ends, in seconds of its package
-    (_reach), and, in the file's own times, where each starts and between
-    which all of them lie."""
+    (_reach), and, in the file's own times, where each starts and ends and
+    between which all of them lie."""
     reach: dict[int, float] = field(default_factory=dict)
     starts: dict[int, float] = field(default_factory=dict)
+    ends: dict[int, float] = field(default_factory=dict)    # where its latest packet ends
     first: float = 0.0      # the earliest packet that is shown, where before 0
     end: float = 0.0        # where the last packet of all ends
+    damaged: str = ""       # what the reader said of a file that is not whole
+
+
+# Containers that say how long a stream lasts. An MPEG stream's lengths are
+# guessed from the packets that are there, and an ASF's are the file's.
+_STATING = ("matroska", "mov", "avi")
+
+
+def _stated_end(probe: _Probe, stream: dict[str, Any]) -> float | None:
+    """Where the source says a stream ends, on the source's own times: what a
+    Matroska file's DURATION tag says, else the stream's start and duration.
+    A tag with a language (DURATION-eng) is often another file's, copied
+    along: it counts only where there is no other, and nothing ends after its
+    file does. None where the source says nothing of the stream."""
+    if probe.container.split(",", 1)[0] not in _STATING:
+        return None
+    tags = {k.upper(): v for k, v in (stream.get("tags") or {}).items()}
+    end = _seconds(tags.get("DURATION"))
+    if end is None:
+        if (own := _seconds(stream.get("duration"))) is not None:
+            end = (_start_time(stream) or 0.0) + own
+        else:
+            end = _own_seconds(stream)
+    whole = probe.duration_ms / 1000
+    return min(end, whole) if end is not None and whole > 0 else end
+
+
+def _stops_short(
+    probe: _Probe, stream: dict[str, Any], kind: str, listed: _Listed, of: str,
+) -> str | None:
+    """Why the stream of a file is not all there by the file's own word: its
+    packets end before the end it states, or, where the reader says the file is
+    damaged and it states none, before the file does. None where neither is
+    so: a stream that states a shorter length, or one that states none of a
+    file that is whole, ends where its packets do. `of` names the file."""
+    index = stream.get("index")
+    end = listed.ends.get(index)
+    if end is None:
+        return None
+    named = f"{of}'s {kind} stream {index}"
+    if kind == "sound":
+        named += f" ({_heard(_track_language(stream))})"
+    stated = _stated_end(probe, stream)
+    if stated is not None:
+        if end >= stated - _may_lack(stated):
+            return None
+        return f"{named} states {stated:.1f} s and ends at {end:.1f} s"
+    whole = probe.duration_ms / 1000
+    if listed.damaged and whole > 0 and end < whole - _may_lack(whole):
+        return (f"{named} ends at {end:.1f} s of {whole:.1f} s and the file is damaged "
+                f"({listed.damaged})")
+    return None
 
 
 def _listed(lines: Iterable[str], zero: float, *, recording: bool) -> _Listed:
@@ -5385,6 +5456,14 @@ def _check_lengths(
         log.info("packager.lengths.looked", rendition=name, seconds=round(got, 3),
                  said=round(expected, 3), reaches=round(reach, 3),
                  ends=round(listed.end - counted, 3), of=round(whole, 3))
+        # Each stream by itself: a held picture, stored early, makes the file
+        # look whole while another stream has lost its end.
+        kind = "sound" if stream is not probe.video else "picture"
+        holder = "the original" if path == original else "its file"
+        if (why := _stops_short(probe, stream, kind, listed, holder)) is not None:
+            _blame("the package is shorter than its source", "", path)
+            raise PackageError(f"the package is shorter than its source: {name} holds "
+                               f"{got:.1f} s of {expected:.1f} s ({why}): {mend}")
         if listed.end - counted >= whole - _may_lack(whole):
             expected = reach
             if (got >= length - _may_lack(length)
@@ -5436,12 +5515,15 @@ def _reach(
 
     A stream counts from its first key packet; a packet marked to be discarded
     or as corrupt doesn't count. `listed` is told where each stream starts and
-    between which times the file's packets lie."""
+    ends, between which times the file's packets lie, and what the listing says
+    of a damaged file (_source_packets)."""
     parts: dict[int, list[list[float]]] = {}    # [earliest start, latest]
     clock: dict[int, float] = {}                # the decode time before
     keyed: set[int] = set()
     for line in lines:
         said = dict(part.split("=", 1) for part in line.strip().split("|") if "=" in part)
+        if listed is not None and "damaged" in said:
+            listed.damaged = said["damaged"]
         start, decoded = _seconds(said.get("pts_time")), _seconds(said.get("dts_time"))
         if start is None:                       # AVI gives many packets no pts
             start = decoded
@@ -5449,7 +5531,9 @@ def _reach(
             continue
         index, flags = int(said["stream_index"]), said.get("flags", "K")
         if listed is not None:
-            listed.end = max(listed.end, start + (_seconds(said.get("duration_time")) or 0.0))
+            ends = start + (_seconds(said.get("duration_time")) or 0.0)
+            listed.end = max(listed.end, ends)
+            listed.ends[index] = max(listed.ends.get(index, ends), ends)
             if "D" not in flags:
                 listed.first = min(listed.first, start)
         if "K" in flags:
@@ -5615,10 +5699,13 @@ def _check_against_original(
     whole = _named_seconds(inputs.contract.get("source")) or probe.duration_ms / 1000 or None
     recording = probe.container in _MPEG_CONTAINERS
 
+    listing = _Listed()                         # what else reaches() is told
+
     @cache
     def reaches() -> dict[int, float]:
         try:
-            return _source_packets(original, zero, partial(_reach, recording=recording))
+            return _source_packets(original, zero,
+                                   partial(_reach, recording=recording, listed=listing))
         except _ToolFailed as e:
             unchecked(str(e)[:300])             # the decode alone tells
             return {}
@@ -5664,6 +5751,13 @@ def _check_against_original(
             if got[name] >= said - before - _may_lack(said):
                 return
         want = reaches().get(stream["index"])
+        if (why := _stops_short(probe, stream, "picture" if kind == "v" else "sound",
+                                listing, "the original")) is not None:
+            # Another encode gives the same: the original itself lacks it.
+            _blame("the package is shorter than its source", "", original)
+            raise PackageError(f"the package is shorter than its source: {labels[name]} holds "
+                               f"{end_of(name):.1f} s ({why}): check or replace the original, "
+                               f"then {remedy}")
         if want is not None and (got[name] >= want - _may_lack(want)
                                  or end_of(name) >= want - _may_lack(want)):
             log.info("packager.lengths.original", rendition=name, seconds=round(got[name], 3),

@@ -401,6 +401,25 @@ fails (`the package is shorter than its source`)
 - or where the rendition ends before the stream's packets do, or is shorter
   than they are apart.
 
+**Each stream is held by itself**, since a held picture is stored early: a
+file cut at its end then keeps that picture, looks whole, and only its sound is
+missing. So in the same listing the step also fails
+
+- where a stream's packets end before the end the file states for that stream:
+  a Matroska `DURATION` tag (`DURATION-eng` and the like only where there is no
+  other, and never past the file's own length), or the stream's start and
+  duration in an MP4 or AVI. An MPEG stream states nothing, and an ASF's
+  lengths are the file's;
+- or where a stream states nothing, ends before the file does, and the reader
+  says the file is damaged (`File ended prematurely`, `partial file`, bytes
+  that are no Matroska element).
+
+A track that is shorter on purpose says so in its file, or says nothing and ends
+where its packets do in a whole file. The message names the stream:
+`… a0 holds 34.7 s of 40.0 s (the original's sound stream 1 (English) states
+40.0 s and ends at 34.7 s): check or replace the original, then package it
+again`.
+
 **Nor is a file that ends before its container says it does**, whatever its
 streams seem to hold: an MP4 whose media data (`mdat`, `moof`), or a Matroska
 file whose Segment, runs past the end of the file. That is asked of the
@@ -436,7 +455,8 @@ it counts, as a rendition keeps it. The original is read once more for that,
 and always for an MPEG stream (`.ts`, `.mpg`, `.vob`), which gives no length of
 its own. A rendition ends where its playlist says, or with its latest packet
 where that is later (one that starts late adds up to less than where it
-ends).
+ends). A stream of the original that stops before the end it states fails here
+too, with `check or replace the original`: another encode would give the same.
 
 An MPEG stream is counted in parts, in the order of the file. Where its clock
 starts over (a time to decode at falls back by more than 1 s, as where
@@ -485,8 +505,12 @@ Where nothing can tell, the package is done and the log says why
 or v0 has another number of sound tracks. A lower rung shorter than v0 fails
 all the same. Not found by this:
 
-- an original that is itself cut short: the package holds all the file does
-  (one played as it is fails, as above);
+- an original that lost its end where neither its container nor a stream of it
+  says more than is there: an MPEG stream (`.ts`, `.mpg`, `.vob`) cut at any
+  byte, a Matroska file without a Segment size or lengths, a file that was
+  written again from a damaged one, so that its heads say what it holds;
+- an MP4 of the full size whose end was never written (zeros), unless what is
+  made of it comes out short: its packets are all listed;
 - an end that is missing from a file whose packets can't be listed and whose
   header gives too short a length;
 - up to 1 s (0.02 %) at the end, and before that the original's last picture,
