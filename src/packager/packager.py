@@ -4154,9 +4154,13 @@ def _extract_subtitles(
             log.warning("packager.subs.styled_failed", idx=c.index, error="no script written")
             path.unlink(missing_ok=True)
             styled.discard(c.index)
-    # No event before the package's 0 (_clip_before_zero); the VobSub pair,
-    # on the source's own clock, moved onto it (_shift_vobsub).
+    # Every cue's text is within its cue (_join_cue_text), before cues are
+    # taken out below. No event before the package's 0 (_clip_before_zero);
+    # the VobSub pair, on the source's own clock, moved onto it
+    # (_shift_vobsub).
     for c in sidecars:
+        if c.index in written and c.format == "webvtt":
+            _join_cue_text(subs_dir / c.name, c.index)
         if c.index in written and c.format in ("webvtt", "pgs"):
             _clip_before_zero(subs_dir / c.name, c.format, c.index)
         if c.index in written and c.format == "vobsub":
@@ -4388,6 +4392,43 @@ def _extract_styled(src: Path, subs_dir: Path, c: _Sidecar, timeout: float,
         _blame("a subtitle script can't be copied", "", src)
         return False
     return True
+
+
+# A timing line as ffmpeg's WebVTT writer writes one, a time before 0 with a
+# minus in it (00:00.-420).
+_VTT_TIMING = re.compile(rb"[0-9:.-]+ --> [0-9:.-]+(?: .*)?")
+
+
+def _join_cue_text(path: Path, idx: int) -> None:
+    """Keep every line of a cue's text within its cue, in a WebVTT file
+    ffmpeg wrote. Its writer writes a subtitle's text as it is, so a break at
+    its start, or two in a row, is an empty line, which ends a WebVTT cue:
+    what follows belongs to none, is shown nowhere, and shaka-packager refuses
+    the whole file. An empty line that more of the same cue's text follows is
+    taken out. Such a file holds cues alone, each after an empty line, so a
+    cue's text goes to the next timing line that has one before it. A file
+    without such a line is left as ffmpeg wrote it."""
+    lines: list[bytes] = []
+    empty: list[bytes] = []      # the empty lines since the last one with anything
+    in_cue, joined = False, 0
+    # bytes' line ends are WebVTT's: \n, \r\n and \r (a text may hold one).
+    for line in path.read_bytes().splitlines(keepends=True):
+        text = line.rstrip(b"\r\n")
+        if not text:
+            empty.append(line)
+            continue
+        timing = bool(empty) and _VTT_TIMING.fullmatch(text) is not None
+        if in_cue and not timing:
+            joined += len(empty)
+        else:
+            lines += empty
+        in_cue = in_cue or timing
+        empty = []
+        lines.append(line)
+    if not joined:
+        return
+    _write_atomic(path, b"".join(lines + empty))
+    log.info("packager.subs.cue_text_joined", idx=idx, empty_lines=joined)
 
 
 def _clip_before_zero(path: Path, fmt: str, idx: int) -> None:
@@ -4887,6 +4928,7 @@ def _convert_subtitle_files(
                 raw = _convert_subtitle_file(f, target,
                                              tmpdir / f"subtitle-file-{n}{f.path.suffix.lower()}",
                                              shift)
+                _join_cue_text(target, n)
                 if _moves(shift):
                     _clip_before_zero(target, "webvtt", n)
                 kept = _styled_file(raw, f.language, styled, shift)
