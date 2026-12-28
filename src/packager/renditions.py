@@ -27,7 +27,9 @@ See the transcoder's README "Rendition contract" for the full schema.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,7 @@ from typing import Any
 import structlog
 
 from . import libv2_records as rec
+from .machine import missed
 
 log = structlog.get_logger(__name__)
 
@@ -172,6 +175,7 @@ def _from_contract(path: Path, inbox: Path, original: Path, remedy: str) -> Pack
         else:
             file, timeline = original, "offset"
         if not file.exists():
+            missed(f"the rendition {listed} is not there", os.strerror(errno.ENOENT), file)
             if i == 0:
                 raise ContractError(f"top rendition missing: {file}")
             # The title plays without a lower rung, so it is packaged; the

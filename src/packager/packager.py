@@ -87,7 +87,15 @@ import structlog
 from . import cutoff, fragments, hdr10, hls, measured, regions, storage
 from . import libv2_records as rec
 from .fonts import font_format, font_names
-from .machine import STORAGE_WORDS, NotReady, make_below, make_folder, run_tool, storage_fails
+from .machine import (
+    STORAGE_WORDS,
+    NotReady,
+    make_below,
+    make_folder,
+    missed,
+    run_tool,
+    storage_fails,
+)
 from .renditions import (
     PACKAGE_EXTRA,
     REENCODE,
@@ -487,10 +495,12 @@ def _blame(what: str, said: str, *paths: Path) -> None:
     """Raise where a tool's failure, in its words `said`, is not the fault of
     the file it failed on: NotReady where the storage fails (the tool says
     so, or one of `paths` can't be read here either) or there is no memory,
-    PackageError where there is no room or it may not write. Returns where
-    the failure is the file's."""
+    PackageError where there is no room or it may not write. On a storage of
+    several, NotReady too where it was away for it (machine.missed). Returns
+    where the failure is the file's."""
     if os.strerror(errno.ENOMEM) in said:
         raise NotReady(f"{what}: no memory", limited=True)
+    missed(what, said, *paths)
 
     def still() -> str | None:
         return next((why for p in paths if (why := storage_fails(p))), None)
@@ -500,6 +510,13 @@ def _blame(what: str, said: str, *paths: Path) -> None:
         raise NotReady(f"{what}: {why}", still, moment=True)
     if any(words in said for words in _NOT_THE_FILES):
         raise PackageError(f"{what}: {said[-500:]}")
+
+
+def _blame_storage(what: str, error: Exception | str, *paths: Path) -> None:
+    """_blame before something is left out of a package, on a storage of
+    several: what one storage does not give is left out as it always was."""
+    if storage.current is not None:
+        _blame(what, error if isinstance(error, str) else _tool_said(error), *paths)
 
 
 class _ToolFailed(PackageError):
@@ -1099,6 +1116,9 @@ def build_package(
         "subs_left_out": subs_left_out,
         "subs_missing": [f.path.name for f in sub_files if f.gone],
     }
+    if missing or lacking(found) or (trickplay and trickplay_meta is None):
+        # Its storage may have been seen away only after the look that missed it.
+        missed("the package lacks something", "")
     return Built(manifest, probe, from_files, stereo, tuple(missing), lacking(found),
                  tuple(loss for _name, loss in unread), inputs.contract.get("scan"))
 
@@ -1361,12 +1381,17 @@ def _started_before(stage: Path, cutoff: float) -> bool:
 def _rmtree(path: Path) -> None:
     """shutil.rmtree that passes over what is gone already: the startup
     sweep's thread and a run remove the same old staging folder. On a storage
-    of several, its mark is read right before (storage.ensure)."""
+    of several, its mark is read right before (storage.ensure), and what a
+    step of a killed run still brings into it goes with it."""
     def failed(_function: object, _path: str, info: tuple) -> None:
         if not isinstance(info[1], FileNotFoundError):
             raise info[1]
 
     storage.ensure()
+    if storage.current is not None:
+        with suppress(OSError):
+            shutil.rmtree(path, onerror=failed)
+            return
     shutil.rmtree(path, onerror=failed)
 
 
@@ -2662,12 +2687,14 @@ def _remux_video(
     try:
         probe = _ffprobe(rung.path)
     except (subprocess.CalledProcessError, ValueError) as e:
+        _blame_storage(f"the rendition {rung.id} can't be read", e, rung.path)
         log.warning("packager.rung.probe_failed", rung=rung.id, error=str(e)[:300])
         lost()
         return None
     codec = probe.video.get("codec_name")
     if codec not in codecs:
         if not codec:                     # not known to be another codec
+            _blame_storage(f"the rendition {rung.id} names no codec", "", rung.path)
             lost()
         log.warning("packager.rung.unsupported_codec", rung=rung.id, codec=codec)
         return None
@@ -2689,6 +2716,7 @@ def _remux_video(
     try:
         _run_copy(f"remux {rung.id}", args, rung_input, rung.path, target, probe)
     except PackageError as e:
+        _blame_storage(f"the rendition {rung.id} can't be remuxed", e, rung.path)
         log.warning("packager.rung.remux_failed", rung=rung.id, error=str(e)[:300])
         lost()
         return None
@@ -4839,6 +4867,7 @@ def _looked_at(f: _SubtitleFile, *, again: bool = False) -> _SubtitleFile:
             return _looked_at(f, again=True)
         if e.errno not in _NOT_THERE:
             raise PackageError(f"a subtitle file can't be read: {e.strerror}: {f.path}") from e
+        missed("a subtitle file is not there", str(e), f.path)
         log.warning("packager.subtitle_file.not_found", path=str(f.path))
         return replace(f, unread=e.strerror, gone=True)
     _alone.pop(f.path, None)
@@ -5413,6 +5442,7 @@ def _generate_trickplay(src: Path, probe: _Probe, out_dir: Path) -> dict[str, An
         run_tool(args, reads=(src,), check=True, stdin=subprocess.DEVNULL, capture_output=True,
                  text=True, errors="replace")
     except subprocess.CalledProcessError as e:
+        _blame_storage("the scrub pictures can't be made", e, src)
         log.warning("packager.trickplay.failed", error=str(e),
                     stderr=(e.stderr or "").strip()[-500:] or None)
         # Trickplay is a nice-to-have, not a blocker. Drop the section
@@ -5422,6 +5452,7 @@ def _generate_trickplay(src: Path, probe: _Probe, out_dir: Path) -> dict[str, An
 
     sprites = sorted(out_dir.glob("sprite-*.jpg"))
     if not sprites:
+        _blame_storage("the scrub pictures are not there", "", src)
         log.warning("packager.trickplay.no_output")
         return None
 
@@ -6506,6 +6537,8 @@ def _package_text_tracks(
                 f"{rid}/playlist.m3u8", {})
             stats = hls.playlist_stats(out_root / "hls" / rid / "playlist.m3u8")
         except (PackageError, OSError, ValueError) as e:
+            _blame_storage(f"the subtitle rendition {rid} can't be made", e,
+                           out_root / entry["path"])
             log.warning("packager.subs.hls_failed", rendition=rid, error=str(e)[:300])
             shutil.rmtree(out_root / "hls" / rid, ignore_errors=True)
             entry["_no_rendition"] = True       # the step's details say it

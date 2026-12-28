@@ -140,6 +140,7 @@ def _child(pipe: Any, job: Job, tmp: str) -> None:
         alive = partial(worker._item_alive, job.id, client, step)
         ids = {"item_id": job.id}
     while not stub.committed and pipe.recv() == "go":
+        storage.try_begins()
         messages.handle(stub, work, failed, alive, **ids)
         pipe.send("commit" if stub.committed else "again")
 
@@ -185,18 +186,27 @@ class Run:
         self._process = context.Process(target=_child, args=(theirs, job, self._tmp), daemon=True)
         self._process.start()
         theirs.close()
-        # Since when the storage has not been there.
+        # Since when the storage has not been there, and when it last answered.
         self._gone: float | None = None
+        self._answered = storage.answered(job.storage)
+        # When the try in hand began: between two tries nobody asks.
+        self._from = 0.0
         self._ended = False
 
     def _look(self) -> None:
+        """Whether the storage is there. One that answers, however late, is: a
+        busy one is slow. Its absence counts from its last right answer."""
         began = time.monotonic()
         why = storage.fault(self.job.storage)
-        if why is None:
+        before, self._answered = self._answered, storage.answered(self.job.storage)
+        if why is None or (why == storage.NO_ANSWER and self._answered != before):
             self._gone = None
         elif self._gone is None:
-            self._gone = began
+            self._gone = max(self._answered or began, self._from)
             log.warning("packager.storage.not_there", storage=self.job.storage.name, why=why)
+        if why not in (None, storage.NO_ANSWER):
+            with suppress(OSError), open(os.path.join(self._tmp, storage.AWAY_NOTE), "w"):
+                pass                    # for the run, which may not have met it
 
     def _given_up(self) -> bool:
         return self._gone is not None and time.monotonic() - self._gone >= GRACE_SECONDS
@@ -206,6 +216,7 @@ class Run:
         "away" (the run is ended, its storage gone too long) or "died" (it
         ended by itself). Waits for a storage that is not there before it
         lets the run go on."""
+        self._from = time.monotonic()
         self._look()
         while self._gone is not None:
             if self._given_up():

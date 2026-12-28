@@ -250,17 +250,73 @@ def _on_temporary(error: BaseException | None) -> bool:
     return False
 
 
+def _short_of_room() -> bool:
+    """Whether the run's storage has too little free, by its own figures."""
+    if storage.current is None:
+        return False
+    try:
+        disk = shutil.disk_usage(storage.current.root)
+    except OSError:                      # it says nothing
+        return False
+    return disk.free < min(ROOM_BYTES, disk.total // ROOM_SHARE)
+
+
+def note_room(error: BaseException) -> None:
+    """Keep with a run's error whether its storage was short of room, before
+    what the run wrote is removed: afterwards there may be enough. Nothing
+    with one storage."""
+    if _short_of_room():
+        error.no_room = True
+
+
 def _check_storage(error: BaseException | None, full: bool, folders: tuple[Path, ...]) -> None:
     """What a run on a storage of several meets first: a storage that is not
     there is waited for (its watcher ends the run when that is too long), and
-    a write it had no room for waits, whatever its other titles need."""
+    a write it had no room for waits, whatever its other titles need. That is
+    said only where the storage's own figures say it, when the run failed or
+    now: an error that names no file may be another disk's, and a quota they
+    don't show would be waited for without end."""
     if storage.wait_there():
         raise NotReady("the storage was away", moment=True) from error
-    if full:
-        if not _on_temporary(error):
-            raise storage.NoRoom from error
-    elif (why := _unwritable(folders, 0)) is not None and any(t in why for t in _NO_ROOM):
+    if _on_temporary(error):
+        return
+    if (full or _no_room_for(folders)) and (
+            any(getattr(e, "no_room", False) for e in _chain(error)) or _short_of_room()):
         raise storage.NoRoom from error
+
+
+def _no_room_for(folders: Iterable[Path]) -> bool:
+    why = _unwritable(folders, 0)
+    return why is not None and any(words in why for words in _NO_ROOM)
+
+
+# What a tool says where a file was not there, or was kept from it.
+_NOT_GIVEN = tuple(os.strerror(n) for n in (errno.ENOENT, errno.ENOTDIR, errno.EACCES,
+                                            errno.EPERM))
+
+
+def missed(what: str, said: str, *paths: Path) -> None:
+    """On a storage of several, before something is left out of a package for
+    a file that can't be read, or that a tool fails on, in its words `said`:
+    NotReady where that was the storage's doing. It was away at some moment of
+    the run (an empty mount answers "no such file" for every one), or the
+    files at `paths` read now though the tool was not given one. Returns where
+    it is the file's own."""
+    if storage.current is None:
+        return
+    if storage.wait_there() or storage.was_away():
+        raise NotReady(f"{what}: the storage was away", moment=True)
+    if any(words in said for words in _NOT_GIVEN) and all(_reads(p) for p in paths):
+        raise NotReady(f"{what}: {said.strip()[-300:]}: it reads now", moment=True)
+
+
+def _reads(path: Path) -> bool:
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+    except OSError:
+        return False
+    return True
 
 
 def check(error: BaseException | None, *folders: Path,
@@ -286,7 +342,12 @@ def check(error: BaseException | None, *folders: Path,
             temporary = Path(tempfile.gettempdir())
         except OSError as e:              # none of its candidates takes a file
             return e.strerror or type(e).__name__
-        return _unwritable((temporary, *folders), ROOM_BYTES if full else 0)
+        if storage.current is None:
+            return _unwritable((temporary, *folders), ROOM_BYTES if full else 0)
+        # What the storage has room for is asked already (_check_storage): a
+        # write it still refuses is over a quota, and that fails the title.
+        return _unwritable((temporary,), ROOM_BYTES if full else 0) or (
+            None if _no_room_for(folders) else _unwritable(folders, 0))
 
     if (why := still()) is not None:
         raise NotReady(why, still, full=full) from error
