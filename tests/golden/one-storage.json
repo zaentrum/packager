@@ -1,0 +1,2671 @@
+{
+ "establish": [
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "log",
+   {
+    "event": "packager.item.start",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "layout": "v2",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+    "source": "original",
+    "title": "Sintel",
+    "type": "movie",
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "video_renditions": 1
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/settings",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_total": 1,
+    "audio_visible": 1,
+    "default_audio": 0,
+    "default_surround": 0,
+    "event": "packager.lang_filter",
+    "inputs": "original",
+    "level": "info",
+    "preferred": null,
+    "sub_total": 0,
+    "sub_visible": 1,
+    "subtitle_files": 1,
+    "surround": [
+     0
+    ],
+    "track_languages": null,
+    "video_renditions": 1,
+    "whitelist": null
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.subs.file",
+    "idx": 0,
+    "language": "eng",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).en.srt",
+    "styled": null
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_language": "eng",
+    "event": "packager.subs.default",
+    "level": "info",
+    "subtitle": null
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/v0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/a0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "subs/0.vtt",
+    "why": "a WebVTT with a timing line that can't be read"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source/.copy-1",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source/subtitle-1.en.srt"
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging.tmp",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293"
+  ],
+  [
+   "log",
+   {
+    "dir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293",
+    "event": "packager.library.placed",
+    "level": "info"
+   }
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.original.N.tmp",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.original"
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "event": "packager.library.original_staged",
+    "level": "info",
+    "original": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+    "staged": "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/original.mkv"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+  ],
+  [
+   "log",
+   {
+    "dir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "event": "packager.library.placed",
+    "level": "info"
+   }
+  ],
+  [
+   "log",
+   {
+    "bytes": 1741,
+    "event": "packager.library.version",
+    "files": 13,
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "info",
+    "original": "original.mkv",
+    "package_id": "00000000-0000-0000-0000-000000000001",
+    "source_recorded_now": true,
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ],
+  [
+   "request",
+   "POST",
+   "/api/items/f001aeff-9c18-4183-b51b-51403af2515e/packaging-complete",
+   {
+    "complete": "sha256:c43473a9635ca12641ca79074c906dfd278910a2f5842be6df058f6e20348301",
+    "layout": "v2",
+    "original": {
+     "name": "original.mkv",
+     "path": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/original.mkv"
+    },
+    "package": {
+     "checksums": {
+      "algorithm": "sha256",
+      "bytes": 1741,
+      "file": "checksums.sha256",
+      "files": 13,
+      "sha256": "sha256:f12ed4730a704862b66bd8a887df3d5e367239756cd0fd0899c2f84a147d7e9a"
+     },
+     "createdAt": "2026-11-17T12:00:00Z",
+     "durationMs": 33000,
+     "essence": {
+      "audioDescriptionTracks": 0,
+      "audioLanguages": [
+       "en"
+      ],
+      "chapters": false,
+      "closedCaptions": false,
+      "commentarySubtitles": 0,
+      "commentaryTracks": 0,
+      "dolbyVision": false,
+      "fonts": false,
+      "forcedSubtitleLanguages": [],
+      "hdr10Metadata": false,
+      "imageSubtitles": false,
+      "interlaced": false,
+      "losslessAudio": false,
+      "maxAudioChannels": 2,
+      "maxVideoHeight": 1080,
+      "objectAudio": false,
+      "sdhSubtitleLanguages": [],
+      "stereo3d": false,
+      "styledSubtitles": false,
+      "subtitleLanguages": [
+       "en"
+      ],
+      "subtitleTracks": 1,
+      "surround": false,
+      "videoBitDepth": 10
+     },
+     "fidelity": {
+      "droppedSourceStreams": [],
+      "losses": [
+       {
+        "detail": "6ch -> 2ch",
+        "kind": "audio-downmix",
+        "sourceStreamIndex": 1
+       }
+      ],
+      "lossless": false
+     },
+     "hls": {
+      "audioGroups": [
+       "audio"
+      ],
+      "master": "hls/master.m3u8",
+      "segmentSeconds": 6,
+      "subtitleGroup": null
+     },
+     "packageId": "00000000-0000-0000-0000-000000000001",
+     "packagedBy": "packager-test",
+     "peakBandwidthBps": 4000000,
+     "renditions": {
+      "audio": [
+       {
+        "bitrateBps": 192000,
+        "channels": 2,
+        "codec": "mp4a.40.2",
+        "default": true,
+        "dir": "hls/a0",
+        "durationMs": 8000,
+        "group": "audio",
+        "id": "a0",
+        "language": "eng",
+        "name": "English",
+        "purpose": "main",
+        "purposeFrom": "assumed",
+        "segments": 2,
+        "sourceChannels": 6,
+        "sourceStreamIndex": 1,
+        "title": "",
+        "variant": null,
+        "visible": true
+       }
+      ],
+      "video": [
+       {
+        "bitrateBps": 3000000,
+        "codec": "hvc1.2.4.L120.B0",
+        "dir": "hls/v0",
+        "durationMs": 8000,
+        "encoder": "copy",
+        "frameRate": "24/1",
+        "hdr": false,
+        "height": 1080,
+        "id": "v0",
+        "label": "source",
+        "peakBitrateBps": 3500000,
+        "segments": 2,
+        "sourceStreamIndex": 0,
+        "targetDuration": 6,
+        "videoRange": "SDR",
+        "width": 1920
+       }
+      ]
+     },
+     "role": "derived",
+     "schema": "zaentrum.library.package/2",
+     "sizeBytes": 845,
+     "sourceIds": [
+      "0b6c3d2e-1111-4a2b-8c3d-4e5f60718293"
+     ],
+     "state": "complete",
+     "subtitles": [
+      {
+       "default": false,
+       "forced": false,
+       "format": "webvtt",
+       "fromSidecar": "sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293/subtitle-1.en.srt",
+       "id": "sub0",
+       "language": "eng",
+       "path": "subs/0.vtt",
+       "purpose": "dialogue",
+       "purposeFrom": "assumed",
+       "title": "English",
+       "variant": null,
+       "visible": true
+      }
+     ],
+     "trailers": [],
+     "trickplay": {
+      "gridCols": 10,
+      "gridRows": 10,
+      "intervalSec": 10,
+      "spritePattern": "trickplay/sprite-%04d.jpg",
+      "thumbHeight": 180,
+      "thumbWidth": 320,
+      "vttPath": "trickplay/thumbnails.vtt"
+     }
+    },
+    "packageId": "00000000-0000-0000-0000-000000000001",
+    "sidecars": [
+     {
+      "path": "subs/0.vtt",
+      "rendition": "sub0",
+      "subtitleAssetId": "a1b2c3d4-0000-4000-8000-00000000a5e7"
+     }
+    ],
+    "source": {
+     "bitRate": 5000000,
+     "codec": "hevc",
+     "durationMs": 33000,
+     "height": 1080,
+     "width": 1920
+    },
+    "sourceId": "0b6c3d2e-1111-4a2b-8c3d-4e5f60718293",
+    "sourceRecorded": true,
+    "versionDir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "versionId": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "details": "v=hvc1.2.4.L120.B0 a=1 subs=1 dur_s=N st_lift=0 st_keep=1 st_skip=0",
+    "status": "done"
+   }
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.original"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+  ],
+  [
+   "log",
+   {
+    "details": "v=hvc1.2.4.L120.B0 a=1 subs=1 dur_s=N st_lift=0 st_keep=1 st_skip=0",
+    "event": "packager.item.done",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "info",
+    "package_id": "00000000-0000-0000-0000-000000000001",
+    "reported_again": null,
+    "seconds": "N",
+    "superseded": null,
+    "title": "Sintel",
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ]
+ ],
+ "extra": [
+  [
+   "request",
+   "GET",
+   "/api/analyze/extras/16aa63f3-3333-4c4d-8e5f-60718293a4b5",
+   null
+  ],
+  [
+   "log",
+   {
+    "event": "packager.extra.start",
+    "extra_dir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/extras/16aa63f3-3333-4c4d-8e5f-60718293a4b5",
+    "extra_id": "16aa63f3-3333-4c4d-8e5f-60718293a4b5",
+    "kind": "trailer",
+    "layout": "v2",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+    "source": "original",
+    "title": "Trailer",
+    "video_renditions": 1
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/settings",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/extras/16aa63f3-3333-4c4d-8e5f-60718293a4b5/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "log",
+   {
+    "applied": [
+     "audio 0: eng -> eng"
+    ],
+    "event": "packager.track_languages",
+    "level": "info",
+    "unmatched": null
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_total": 1,
+    "audio_visible": 1,
+    "default_audio": 0,
+    "default_surround": 0,
+    "event": "packager.lang_filter",
+    "inputs": "original",
+    "level": "info",
+    "preferred": null,
+    "sub_total": 0,
+    "sub_visible": 0,
+    "subtitle_files": null,
+    "surround": [
+     0
+    ],
+    "track_languages": 1,
+    "video_renditions": 1,
+    "whitelist": null
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_language": "eng",
+    "event": "packager.subs.default",
+    "level": "info",
+    "subtitle": null
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/v0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/a0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/.work/staging/extra-16aa63f3-3333-4c4d-8e5f-60718293a4b5/.packaging.tmp",
+   "{tmp}/katalog/.work/staging/extra-16aa63f3-3333-4c4d-8e5f-60718293a4b5/.packaging"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/extras/16aa63f3-3333-4c4d-8e5f-60718293a4b5/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/extra-16aa63f3-3333-4c4d-8e5f-60718293a4b5/extra",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/extras/16aa63f3-3333-4c4d-8e5f-60718293a4b5"
+  ],
+  [
+   "log",
+   {
+    "dir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/extras/16aa63f3-3333-4c4d-8e5f-60718293a4b5",
+    "event": "packager.library.placed",
+    "level": "info"
+   }
+  ],
+  [
+   "log",
+   {
+    "bytes": 4029,
+    "event": "packager.library.extra",
+    "extra_id": "16aa63f3-3333-4c4d-8e5f-60718293a4b5",
+    "files": 10,
+    "level": "info",
+    "package_id": "00000000-0000-0000-0000-000000000001"
+   }
+  ],
+  [
+   "request",
+   "POST",
+   "/api/extras/16aa63f3-3333-4c4d-8e5f-60718293a4b5/packaging-complete",
+   {
+    "complete": "sha256:e3f095fc2db08be4904af296a4e749b2cc29094dbf8957900926ad0a2a54f3da",
+    "extraDir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/extras/16aa63f3-3333-4c4d-8e5f-60718293a4b5",
+    "extraId": "16aa63f3-3333-4c4d-8e5f-60718293a4b5",
+    "layout": "v2",
+    "package": {
+     "checksums": {
+      "algorithm": "sha256",
+      "bytes": 4029,
+      "file": "checksums.sha256",
+      "files": 10,
+      "sha256": "sha256:379e825b23d6070abc10fdc93733d67d9bb178299253cb4467add52275766e8b"
+     },
+     "createdAt": "2026-11-17T12:00:00Z",
+     "durationMs": 33000,
+     "essence": {
+      "audioDescriptionTracks": 0,
+      "audioLanguages": [
+       "en"
+      ],
+      "chapters": false,
+      "closedCaptions": false,
+      "commentarySubtitles": 0,
+      "commentaryTracks": 0,
+      "dolbyVision": false,
+      "fonts": false,
+      "forcedSubtitleLanguages": [],
+      "hdr10Metadata": false,
+      "imageSubtitles": false,
+      "interlaced": false,
+      "losslessAudio": false,
+      "maxAudioChannels": 2,
+      "maxVideoHeight": 1080,
+      "objectAudio": false,
+      "sdhSubtitleLanguages": [],
+      "stereo3d": false,
+      "styledSubtitles": false,
+      "subtitleLanguages": [],
+      "subtitleTracks": 0,
+      "surround": false,
+      "videoBitDepth": 10
+     },
+     "fidelity": {
+      "droppedSourceStreams": [],
+      "losses": [
+       {
+        "detail": "6ch -> 2ch",
+        "kind": "audio-downmix",
+        "sourceStreamIndex": 1
+       }
+      ],
+      "lossless": false
+     },
+     "hls": {
+      "audioGroups": [
+       "audio"
+      ],
+      "master": "hls/master.m3u8",
+      "segmentSeconds": 6,
+      "subtitleGroup": null
+     },
+     "packageId": "00000000-0000-0000-0000-000000000001",
+     "packagedBy": "packager-test",
+     "peakBandwidthBps": 4000000,
+     "renditions": {
+      "audio": [
+       {
+        "bitrateBps": 192000,
+        "channels": 2,
+        "codec": "mp4a.40.2",
+        "default": true,
+        "dir": "hls/a0",
+        "durationMs": 8000,
+        "group": "audio",
+        "id": "a0",
+        "language": "eng",
+        "name": "English",
+        "purpose": "main",
+        "purposeFrom": "assumed",
+        "segments": 2,
+        "sourceChannels": 6,
+        "sourceStreamIndex": 1,
+        "title": "",
+        "variant": null,
+        "visible": true
+       }
+      ],
+      "video": [
+       {
+        "bitrateBps": 3000000,
+        "codec": "hvc1.2.4.L120.B0",
+        "dir": "hls/v0",
+        "durationMs": 8000,
+        "encoder": "copy",
+        "frameRate": "24/1",
+        "hdr": false,
+        "height": 1080,
+        "id": "v0",
+        "label": "source",
+        "peakBitrateBps": 3500000,
+        "segments": 2,
+        "sourceStreamIndex": 0,
+        "targetDuration": 6,
+        "videoRange": "SDR",
+        "width": 1920
+       }
+      ]
+     },
+     "role": "canonical",
+     "schema": "zaentrum.library.package/2",
+     "sizeBytes": 593,
+     "state": "complete",
+     "subtitles": [],
+     "trailers": [],
+     "trickplay": null
+    },
+    "packageId": "00000000-0000-0000-0000-000000000001",
+    "source": {
+     "bitRate": 5000000,
+     "codec": "hevc",
+     "durationMs": 33000,
+     "height": 1080,
+     "width": 1920
+    }
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/extras/16aa63f3-3333-4c4d-8e5f-60718293a4b5/steps/package",
+   {
+    "details": "v=hvc1.2.4.L120.B0 a=1 subs=0 dur_s=N st_lift=0 st_keep=1 st_skip=0",
+    "status": "done"
+   }
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/extra-16aa63f3-3333-4c4d-8e5f-60718293a4b5/.packaging"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/extra-16aa63f3-3333-4c4d-8e5f-60718293a4b5"
+  ],
+  [
+   "log",
+   {
+    "details": "v=hvc1.2.4.L120.B0 a=1 subs=0 dur_s=N st_lift=0 st_keep=1 st_skip=0",
+    "event": "packager.extra.done",
+    "extra_id": "16aa63f3-3333-4c4d-8e5f-60718293a4b5",
+    "kind": "trailer",
+    "level": "info",
+    "package_id": "00000000-0000-0000-0000-000000000001",
+    "reported_again": null
+   }
+  ]
+ ],
+ "handoff_broken": [
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/.packager-N"
+  ],
+  [
+   "log",
+   {
+    "error": "unreadable renditions.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+    "event": "packager.item.bad_handoff",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "warning"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "error": "transcoder handoff: unreadable renditions.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+    "status": "failed"
+   }
+  ]
+ ],
+ "handoff_missing": [
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/.packager-N"
+  ],
+  [
+   "log",
+   {
+    "event": "packager.item.handoff_missing",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "warning"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "error": "the transcode step is done, but its handoff is in neither {tmp}\u2026",
+    "status": "failed"
+   }
+  ]
+ ],
+ "handoff_packaged": [
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "log",
+   {
+    "event": "packager.item.start",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "layout": "v2",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+    "source": "contract",
+    "title": "Sintel",
+    "type": "movie",
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "video_renditions": 2
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/settings",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_total": 1,
+    "audio_visible": 1,
+    "default_audio": 0,
+    "default_surround": 0,
+    "event": "packager.lang_filter",
+    "inputs": "contract",
+    "level": "info",
+    "preferred": null,
+    "sub_total": 0,
+    "sub_visible": 1,
+    "subtitle_files": 1,
+    "surround": [
+     0
+    ],
+    "track_languages": null,
+    "video_renditions": 2,
+    "whitelist": null
+   }
+  ],
+  [
+   "log",
+   {
+    "error": "Command '['ffprobe', '-v', 'error', '-select_streams', '0', '-show_entries', 'stream=extradata_size,extradata', '-show_data', '-print_format', 'json', '{tmp}\u2026",
+    "event": "packager.extradata_probe_failed",
+    "level": "warning",
+    "path": "{tmp}/katalog/.work/inbox/f001aeff-9c18-4183-b51b-51403af2515e/v1.mkv"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.subs.file",
+    "idx": 0,
+    "language": "eng",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).en.srt",
+    "styled": null
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_language": "eng",
+    "event": "packager.subs.default",
+    "level": "info",
+    "subtitle": null
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/v0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/v1",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/a0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "subs/0.vtt",
+    "why": "a WebVTT with a timing line that can't be read"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source/.copy-1",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source/subtitle-1.en.srt"
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging.tmp",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293"
+  ],
+  [
+   "log",
+   {
+    "dir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293",
+    "event": "packager.library.placed",
+    "level": "info"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+  ],
+  [
+   "log",
+   {
+    "dir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "event": "packager.library.placed",
+    "level": "info"
+   }
+  ],
+  [
+   "log",
+   {
+    "bytes": 1997,
+    "event": "packager.library.version",
+    "files": 17,
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "info",
+    "original": null,
+    "package_id": "00000000-0000-0000-0000-000000000001",
+    "source_recorded_now": true,
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ],
+  [
+   "request",
+   "POST",
+   "/api/items/f001aeff-9c18-4183-b51b-51403af2515e/packaging-complete",
+   {
+    "complete": "sha256:06b318406918d20c7f4418c580297e2da85451cf23542e63b3fc54ddda97c9a0",
+    "layout": "v2",
+    "package": {
+     "checksums": {
+      "algorithm": "sha256",
+      "bytes": 1997,
+      "file": "checksums.sha256",
+      "files": 17,
+      "sha256": "sha256:7fcc7f37299fffdd19d63253c4513a3db59aa61ef01a1b84847a26a383f9cbcf"
+     },
+     "createdAt": "2026-11-17T12:00:00Z",
+     "durationMs": 33000,
+     "essence": {
+      "audioDescriptionTracks": 0,
+      "audioLanguages": [
+       "en"
+      ],
+      "chapters": false,
+      "closedCaptions": false,
+      "commentarySubtitles": 0,
+      "commentaryTracks": 0,
+      "dolbyVision": false,
+      "fonts": false,
+      "forcedSubtitleLanguages": [],
+      "hdr10Metadata": false,
+      "imageSubtitles": false,
+      "interlaced": false,
+      "losslessAudio": false,
+      "maxAudioChannels": 2,
+      "maxVideoHeight": 1080,
+      "objectAudio": false,
+      "sdhSubtitleLanguages": [],
+      "stereo3d": false,
+      "styledSubtitles": false,
+      "subtitleLanguages": [
+       "en"
+      ],
+      "subtitleTracks": 1,
+      "surround": false,
+      "videoBitDepth": 10
+     },
+     "fidelity": {
+      "droppedSourceStreams": [],
+      "losses": [
+       {
+        "detail": "6ch -> 2ch",
+        "kind": "audio-downmix",
+        "sourceStreamIndex": 1
+       }
+      ],
+      "lossless": false
+     },
+     "hls": {
+      "audioGroups": [
+       "audio"
+      ],
+      "master": "hls/master.m3u8",
+      "segmentSeconds": 6,
+      "subtitleGroup": null
+     },
+     "packageId": "00000000-0000-0000-0000-000000000001",
+     "packagedBy": "packager-test",
+     "peakBandwidthBps": 4000000,
+     "renditions": {
+      "audio": [
+       {
+        "bitrateBps": 192000,
+        "channels": 2,
+        "codec": "mp4a.40.2",
+        "default": true,
+        "dir": "hls/a0",
+        "durationMs": 8000,
+        "group": "audio",
+        "id": "a0",
+        "language": "eng",
+        "name": "English",
+        "purpose": "main",
+        "purposeFrom": "assumed",
+        "segments": 2,
+        "sourceChannels": 6,
+        "sourceStreamIndex": 1,
+        "title": "",
+        "variant": null,
+        "visible": true
+       }
+      ],
+      "video": [
+       {
+        "bitrateBps": 3000000,
+        "codec": "hvc1.2.4.L120.B0",
+        "dir": "hls/v0",
+        "durationMs": 8000,
+        "encoder": "copy",
+        "frameRate": "24/1",
+        "hdr": false,
+        "height": 1080,
+        "id": "v0",
+        "label": "source",
+        "peakBitrateBps": 3500000,
+        "segments": 2,
+        "sourceStreamIndex": 0,
+        "targetDuration": 6,
+        "videoRange": "SDR",
+        "width": 1920
+       },
+       {
+        "bitrateBps": 3000000,
+        "codec": "hvc1.2.4.L120.B0",
+        "dir": "hls/v1",
+        "durationMs": 8000,
+        "encoder": "libx265",
+        "frameRate": "24/1",
+        "hdr": false,
+        "height": 1080,
+        "id": "v1",
+        "label": "1080p",
+        "peakBitrateBps": 3500000,
+        "segments": 2,
+        "sourceStreamIndex": 0,
+        "targetDuration": 6,
+        "videoRange": "SDR",
+        "width": 1920
+       }
+      ]
+     },
+     "role": "canonical",
+     "schema": "zaentrum.library.package/2",
+     "sizeBytes": 1123,
+     "sourceIds": [
+      "0b6c3d2e-1111-4a2b-8c3d-4e5f60718293"
+     ],
+     "state": "complete",
+     "subtitles": [
+      {
+       "default": false,
+       "forced": false,
+       "format": "webvtt",
+       "fromSidecar": "sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293/subtitle-1.en.srt",
+       "id": "sub0",
+       "language": "eng",
+       "path": "subs/0.vtt",
+       "purpose": "dialogue",
+       "purposeFrom": "assumed",
+       "title": "English",
+       "variant": null,
+       "visible": true
+      }
+     ],
+     "trailers": [],
+     "trickplay": {
+      "gridCols": 10,
+      "gridRows": 10,
+      "intervalSec": 10,
+      "spritePattern": "trickplay/sprite-%04d.jpg",
+      "thumbHeight": 180,
+      "thumbWidth": 320,
+      "vttPath": "trickplay/thumbnails.vtt"
+     }
+    },
+    "packageId": "00000000-0000-0000-0000-000000000001",
+    "sidecars": [
+     {
+      "path": "subs/0.vtt",
+      "rendition": "sub0",
+      "subtitleAssetId": "a1b2c3d4-0000-4000-8000-00000000a5e7"
+     }
+    ],
+    "source": {
+     "bitRate": 5000000,
+     "codec": "hevc",
+     "durationMs": 33000,
+     "height": 1080,
+     "width": 1920
+    },
+    "sourceId": "0b6c3d2e-1111-4a2b-8c3d-4e5f60718293",
+    "sourceRecorded": true,
+    "versionDir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "versionId": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "details": "v=hvc1.2.4.L120.B0 a=1 subs=1 dur_s=N vr=2 st_lift=0 st_keep=1 st_skip=0",
+    "status": "done"
+   }
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/inbox/f001aeff-9c18-4183-b51b-51403af2515e/v1.mkv"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/inbox/f001aeff-9c18-4183-b51b-51403af2515e/renditions.json"
+  ],
+  [
+   "rmtree",
+   "{tmp}/katalog/.work/inbox/f001aeff-9c18-4183-b51b-51403af2515e"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/inbox/f001aeff-9c18-4183-b51b-51403af2515e"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+  ],
+  [
+   "log",
+   {
+    "details": "v=hvc1.2.4.L120.B0 a=1 subs=1 dur_s=N vr=2 st_lift=0 st_keep=1 st_skip=0",
+    "event": "packager.item.done",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "info",
+    "package_id": "00000000-0000-0000-0000-000000000001",
+    "reported_again": null,
+    "seconds": "N",
+    "superseded": null,
+    "title": "Sintel",
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ]
+ ],
+ "legacy": [
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "log",
+   {
+    "event": "packager.item.start",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+    "source": "original",
+    "title": "Sintel",
+    "type": "movie",
+    "video_renditions": 1
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/settings",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_total": 1,
+    "audio_visible": 1,
+    "default_audio": 0,
+    "default_surround": 0,
+    "event": "packager.lang_filter",
+    "inputs": "original",
+    "level": "info",
+    "preferred": null,
+    "sub_total": 0,
+    "sub_visible": 1,
+    "subtitle_files": 1,
+    "surround": [
+     0
+    ],
+    "track_languages": null,
+    "video_renditions": 1,
+    "whitelist": null
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.subs.file",
+    "idx": 0,
+    "language": "eng",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).en.srt",
+    "styled": null
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_language": "eng",
+    "event": "packager.subs.default",
+    "level": "info",
+    "subtitle": null
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/v0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/a0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "subs/0.vtt",
+    "why": "a WebVTT with a timing line that can't be read"
+   }
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.next/manifest.json.tmp",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.next/manifest.json"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.next/subs",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/subs"
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.next/trickplay",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/trickplay"
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.next/hls",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/hls"
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.next/manifest.json",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/manifest.json"
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.complete.tmp",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.complete"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.failed"
+  ],
+  [
+   "rmtree",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.next"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.next"
+  ],
+  [
+   "log",
+   {
+    "dir": "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e",
+    "event": "packager.complete",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "info",
+    "replaced": null
+   }
+  ],
+  [
+   "request",
+   "POST",
+   "/api/items/f001aeff-9c18-4183-b51b-51403af2515e/packaging-complete",
+   {
+    "durationMs": 33000,
+    "hls": {
+     "audioGroups": [
+      "audio"
+     ],
+     "master": "hls/master.m3u8",
+     "segmentSeconds": 6,
+     "subtitleGroup": null
+    },
+    "itemId": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "packagedAt": "N",
+    "packager": "packager-test",
+    "renditions": {
+     "audio": [
+      {
+       "bitrateBps": 192000,
+       "channels": 2,
+       "codec": "mp4a.40.2",
+       "default": true,
+       "dir": "hls/a0",
+       "durationMs": 8000,
+       "group": "audio",
+       "id": "a0",
+       "idx": 0,
+       "language": "eng",
+       "name": "English",
+       "segments": 2,
+       "title": "",
+       "visible": true
+      }
+     ],
+     "audioSurround": [],
+     "video": [
+      {
+       "bitrateBps": 3000000,
+       "codec": "hvc1.2.4.L120.B0",
+       "dir": "hls/v0",
+       "durationMs": 8000,
+       "encoder": "copy",
+       "frameRate": "24/1",
+       "hdr": false,
+       "height": 1080,
+       "id": "v0",
+       "label": "source",
+       "peakBitrateBps": 3500000,
+       "segments": 2,
+       "targetDuration": 6,
+       "videoRange": "SDR",
+       "width": 1920
+      }
+     ]
+    },
+    "source": {
+     "bitRate": 5000000,
+     "codec": "hevc",
+     "durationMs": 33000,
+     "height": 1080,
+     "width": 1920
+    },
+    "subtitles": [
+     {
+      "default": false,
+      "external": true,
+      "forced": false,
+      "format": "webvtt",
+      "id": "sub0",
+      "language": "eng",
+      "path": "subs/0.vtt",
+      "title": "English",
+      "visible": true
+     }
+    ],
+    "title": "Sintel",
+    "tmdbId": "45745",
+    "trickplay": {
+     "gridCols": 10,
+     "gridRows": 10,
+     "intervalSec": 10,
+     "spritePattern": "trickplay/sprite-%04d.jpg",
+     "thumbHeight": 180,
+     "thumbWidth": 320,
+     "vttPath": "trickplay/thumbnails.vtt"
+    },
+    "type": "movie",
+    "version": 2,
+    "year": 2010
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "details": "v=hvc1.2.4.L120.B0 a=1 subs=1 dur_s=N st_lift=0 st_keep=1 st_skip=0",
+    "status": "done"
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_tracks": 1,
+    "event": "packager.item.done",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "info",
+    "seconds": "N",
+    "subtitles": 1,
+    "title": "Sintel",
+    "video_codec": "hvc1.2.4.L120.B0"
+   }
+  ]
+ ],
+ "source_missing": [
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "log",
+   {
+    "event": "packager.item.start",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "layout": "v2",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/gone.mkv",
+    "source": "original",
+    "title": "Sintel",
+    "type": "movie",
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "video_renditions": 1
+   }
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/.packager-N"
+  ],
+  [
+   "log",
+   {
+    "event": "packager.item.missing_file",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "warning",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/gone.mkv"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "error": "source file missing: {tmp}/katalog/.work/incoming/Sintel (2010)/gone.mkv",
+    "status": "failed"
+   }
+  ]
+ ],
+ "sweep": [
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "log",
+   {
+    "event": "packager.item.start",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "layout": "v2",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+    "source": "original",
+    "title": "Sintel",
+    "type": "movie",
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "video_renditions": 1
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/settings",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_total": 1,
+    "audio_visible": 1,
+    "default_audio": 0,
+    "default_surround": 0,
+    "event": "packager.lang_filter",
+    "inputs": "original",
+    "level": "info",
+    "preferred": null,
+    "sub_total": 0,
+    "sub_visible": 1,
+    "subtitle_files": 1,
+    "surround": [
+     0
+    ],
+    "track_languages": null,
+    "video_renditions": 1,
+    "whitelist": null
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.subs.file",
+    "idx": 0,
+    "language": "eng",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).en.srt",
+    "styled": null
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_language": "eng",
+    "event": "packager.subs.default",
+    "level": "info",
+    "subtitle": null
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/v0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/a0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "subs/0.vtt",
+    "why": "a WebVTT with a timing line that can't be read"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source/.copy-1",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source/subtitle-1.en.srt"
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging.tmp",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293"
+  ],
+  [
+   "log",
+   {
+    "dir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293",
+    "event": "packager.library.placed",
+    "level": "info"
+   }
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.original.N.tmp",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.original"
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "event": "packager.library.original_staged",
+    "level": "info",
+    "original": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+    "staged": "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/original.mkv"
+   }
+  ],
+  [
+   "---"
+  ],
+  [
+   "rmtree",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.next"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/.next"
+  ],
+  [
+   "log",
+   {
+    "dir": "{tmp}/katalog/packages/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e",
+    "event": "packager.sweep.dead_run",
+    "level": "info"
+   }
+  ],
+  [
+   "log",
+   {
+    "elapsed_s": "N",
+    "event": "packager.sweep.done",
+    "items": 1,
+    "level": "info",
+    "removed": 1
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/original.mkv",
+   "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv"
+  ],
+  [
+   "log",
+   {
+    "event": "packager.library.original_restored",
+    "level": "warning",
+    "original": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv"
+   }
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.original"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/.complete"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/package.json"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/checksums.sha256"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/version.json"
+  ],
+  [
+   "rmtree",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/hls"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/hls"
+  ],
+  [
+   "rmtree",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/subs"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/subs"
+  ],
+  [
+   "rmtree",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/trickplay"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/trickplay"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+  ],
+  [
+   "log",
+   {
+    "dir": "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "event": "packager.sweep.dead_staging",
+    "level": "info"
+   }
+  ],
+  [
+   "log",
+   {
+    "elapsed_s": "N",
+    "entries": 1,
+    "event": "packager.sweep.staging_done",
+    "level": "info",
+    "removed": 1
+   }
+  ]
+ ],
+ "takein_then_add": [
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "log",
+   {
+    "event": "packager.takein.start",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+    "title": "Sintel",
+    "type": "movie",
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/takein",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source/.copy-1",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source/subtitle-1.en.srt"
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging.tmp",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/takein",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293"
+  ],
+  [
+   "log",
+   {
+    "dir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293",
+    "event": "packager.library.placed",
+    "level": "info"
+   }
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.original.N.tmp",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.original"
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "event": "packager.library.original_staged",
+    "level": "info",
+    "original": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+    "staged": "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/original.mkv"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+  ],
+  [
+   "log",
+   {
+    "dir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "event": "packager.library.placed",
+    "level": "info"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.library.taken_in",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "info",
+    "original": "original.mkv",
+    "source_recorded_now": true,
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ],
+  [
+   "request",
+   "POST",
+   "/api/items/f001aeff-9c18-4183-b51b-51403af2515e/packaging-complete",
+   {
+    "layout": "v2",
+    "original": {
+     "name": "original.mkv",
+     "path": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/original.mkv"
+    },
+    "sidecars": [],
+    "source": {
+     "bitRate": 5000000,
+     "codec": "hevc",
+     "durationMs": 33000,
+     "height": 1080,
+     "width": 1920
+    },
+    "sourceId": "0b6c3d2e-1111-4a2b-8c3d-4e5f60718293",
+    "sourceRecorded": true,
+    "takenIn": true,
+    "versionDir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "versionId": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/takein",
+   {
+    "details": "original=original.mkv dur_s=N",
+    "status": "done"
+   }
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.original"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+  ],
+  [
+   "log",
+   {
+    "event": "packager.takein.done",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "info",
+    "original": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/original.mkv",
+    "reported_again": null,
+    "seconds": "N",
+    "title": "Sintel",
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ],
+  [
+   "---"
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "log",
+   {
+    "event": "packager.item.start",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "layout": "v2",
+    "level": "info",
+    "path": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/original.mkv",
+    "source": "original",
+    "title": "Sintel",
+    "type": "movie",
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "video_renditions": 1
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/settings",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_total": 1,
+    "audio_visible": 1,
+    "default_audio": 0,
+    "default_surround": 0,
+    "event": "packager.lang_filter",
+    "inputs": "original",
+    "level": "info",
+    "preferred": null,
+    "sub_total": 0,
+    "sub_visible": 1,
+    "subtitle_files": 1,
+    "surround": [
+     0
+    ],
+    "track_languages": null,
+    "video_renditions": 1,
+    "whitelist": null
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.subs.file",
+    "idx": 0,
+    "language": "eng",
+    "level": "info",
+    "path": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293/subtitle-1.en.srt",
+    "styled": null
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_language": "eng",
+    "event": "packager.subs.default",
+    "level": "info",
+    "subtitle": null
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/v0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/a0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "subs/0.vtt",
+    "why": "a WebVTT with a timing line that can't be read"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging.tmp",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging"
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/hls",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/hls"
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/subs",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/subs"
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/trickplay",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/trickplay"
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/checksums.sha256",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/checksums.sha256"
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/package.json",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/package.json"
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/.complete",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.complete"
+  ],
+  [
+   "log",
+   {
+    "bytes": 1741,
+    "event": "packager.library.package_added",
+    "files": 13,
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "info",
+    "package_id": "00000000-0000-0000-0000-000000000002",
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ],
+  [
+   "request",
+   "POST",
+   "/api/items/f001aeff-9c18-4183-b51b-51403af2515e/packaging-complete",
+   {
+    "complete": "sha256:03e68a0b262c1ca13b985f7092d9bab421a9584651672a5067882a50c30c61a2",
+    "layout": "v2",
+    "package": {
+     "checksums": {
+      "algorithm": "sha256",
+      "bytes": 1741,
+      "file": "checksums.sha256",
+      "files": 13,
+      "sha256": "sha256:f12ed4730a704862b66bd8a887df3d5e367239756cd0fd0899c2f84a147d7e9a"
+     },
+     "createdAt": "2026-11-17T12:00:00Z",
+     "durationMs": 33000,
+     "essence": {
+      "audioDescriptionTracks": 0,
+      "audioLanguages": [
+       "en"
+      ],
+      "chapters": false,
+      "closedCaptions": false,
+      "commentarySubtitles": 0,
+      "commentaryTracks": 0,
+      "dolbyVision": false,
+      "fonts": false,
+      "forcedSubtitleLanguages": [],
+      "hdr10Metadata": false,
+      "imageSubtitles": false,
+      "interlaced": false,
+      "losslessAudio": false,
+      "maxAudioChannels": 2,
+      "maxVideoHeight": 1080,
+      "objectAudio": false,
+      "sdhSubtitleLanguages": [],
+      "stereo3d": false,
+      "styledSubtitles": false,
+      "subtitleLanguages": [
+       "en"
+      ],
+      "subtitleTracks": 1,
+      "surround": false,
+      "videoBitDepth": 10
+     },
+     "fidelity": {
+      "droppedSourceStreams": [],
+      "losses": [
+       {
+        "detail": "6ch -> 2ch",
+        "kind": "audio-downmix",
+        "sourceStreamIndex": 1
+       }
+      ],
+      "lossless": false
+     },
+     "hls": {
+      "audioGroups": [
+       "audio"
+      ],
+      "master": "hls/master.m3u8",
+      "segmentSeconds": 6,
+      "subtitleGroup": null
+     },
+     "packageId": "00000000-0000-0000-0000-000000000002",
+     "packagedBy": "packager-test",
+     "peakBandwidthBps": 4000000,
+     "renditions": {
+      "audio": [
+       {
+        "bitrateBps": 192000,
+        "channels": 2,
+        "codec": "mp4a.40.2",
+        "default": true,
+        "dir": "hls/a0",
+        "durationMs": 8000,
+        "group": "audio",
+        "id": "a0",
+        "language": "eng",
+        "name": "English",
+        "purpose": "main",
+        "purposeFrom": "assumed",
+        "segments": 2,
+        "sourceChannels": 6,
+        "sourceStreamIndex": 1,
+        "title": "",
+        "variant": null,
+        "visible": true
+       }
+      ],
+      "video": [
+       {
+        "bitrateBps": 3000000,
+        "codec": "hvc1.2.4.L120.B0",
+        "dir": "hls/v0",
+        "durationMs": 8000,
+        "encoder": "copy",
+        "frameRate": "24/1",
+        "hdr": false,
+        "height": 1080,
+        "id": "v0",
+        "label": "source",
+        "peakBitrateBps": 3500000,
+        "segments": 2,
+        "sourceStreamIndex": 0,
+        "targetDuration": 6,
+        "videoRange": "SDR",
+        "width": 1920
+       }
+      ]
+     },
+     "role": "derived",
+     "schema": "zaentrum.library.package/2",
+     "sizeBytes": 845,
+     "sourceIds": [
+      "0b6c3d2e-1111-4a2b-8c3d-4e5f60718293"
+     ],
+     "state": "complete",
+     "subtitles": [
+      {
+       "default": false,
+       "forced": false,
+       "format": "webvtt",
+       "fromSidecar": "sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293/subtitle-1.en.srt",
+       "id": "sub0",
+       "language": "eng",
+       "path": "subs/0.vtt",
+       "purpose": "dialogue",
+       "purposeFrom": "assumed",
+       "title": "English",
+       "variant": null,
+       "visible": true
+      }
+     ],
+     "trailers": [],
+     "trickplay": {
+      "gridCols": 10,
+      "gridRows": 10,
+      "intervalSec": 10,
+      "spritePattern": "trickplay/sprite-%04d.jpg",
+      "thumbHeight": 180,
+      "thumbWidth": 320,
+      "vttPath": "trickplay/thumbnails.vtt"
+     }
+    },
+    "packageId": "00000000-0000-0000-0000-000000000002",
+    "sidecars": [
+     {
+      "path": "subs/0.vtt",
+      "rendition": "sub0",
+      "subtitleAssetId": "a1b2c3d4-0000-4000-8000-00000000a5e7"
+     }
+    ],
+    "source": {
+     "bitRate": 5000000,
+     "codec": "hevc",
+     "durationMs": 33000,
+     "height": 1080,
+     "width": 1920
+    },
+    "sourceId": "0b6c3d2e-1111-4a2b-8c3d-4e5f60718293",
+    "sourceRecorded": true,
+    "versionDir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/versions/9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "versionId": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "details": "v=hvc1.2.4.L120.B0 a=1 subs=1 dur_s=N st_lift=0 st_keep=1 st_skip=0",
+    "status": "done"
+   }
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/.complete"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/package.json"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/checksums.sha256"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/version.json"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+  ],
+  [
+   "log",
+   {
+    "details": "v=hvc1.2.4.L120.B0 a=1 subs=1 dur_s=N st_lift=0 st_keep=1 st_skip=0",
+    "event": "packager.item.done",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "info",
+    "package_id": "00000000-0000-0000-0000-000000000002",
+    "reported_again": null,
+    "seconds": "N",
+    "superseded": null,
+    "title": "Sintel",
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+   }
+  ]
+ ],
+ "version_rename_fails": [
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "log",
+   {
+    "event": "packager.item.start",
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "layout": "v2",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+    "source": "original",
+    "title": "Sintel",
+    "type": "movie",
+    "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
+    "video_renditions": 1
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/settings",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_total": 1,
+    "audio_visible": 1,
+    "default_audio": 0,
+    "default_surround": 0,
+    "event": "packager.lang_filter",
+    "inputs": "original",
+    "level": "info",
+    "preferred": null,
+    "sub_total": 0,
+    "sub_visible": 1,
+    "subtitle_files": 1,
+    "surround": [
+     0
+    ],
+    "track_languages": null,
+    "video_renditions": 1,
+    "whitelist": null
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.subs.file",
+    "idx": 0,
+    "language": "eng",
+    "level": "info",
+    "path": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).en.srt",
+    "styled": null
+   }
+  ],
+  [
+   "log",
+   {
+    "audio_language": "eng",
+    "event": "packager.subs.default",
+    "level": "info",
+    "subtitle": null
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/v0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "hls/a0",
+    "why": "the box b'nit.' doesn't fit into what holds it"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "packager.measured.left_out",
+    "level": "warning",
+    "what": "subs/0.vtt",
+    "why": "a WebVTT with a timing line that can't be read"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source/.copy-1",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source/subtitle-1.en.srt"
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging.tmp",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/source",
+   "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293"
+  ],
+  [
+   "log",
+   {
+    "dir": "{tmp}/katalog/movies/f0/f001aeff-9c18-4183-b51b-51403af2515e/sources/0b6c3d2e-1111-4a2b-8c3d-4e5f60718293",
+    "event": "packager.library.placed",
+    "level": "info"
+   }
+  ],
+  [
+   "replace",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.original.N.tmp",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.original"
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "event": "packager.library.original_staged",
+    "level": "info",
+    "original": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv",
+    "staged": "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/original.mkv"
+   }
+  ],
+  [
+   "rename",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/original.mkv",
+   "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv"
+  ],
+  [
+   "log",
+   {
+    "event": "packager.library.original_restored",
+    "level": "warning",
+    "original": "{tmp}/katalog/.work/incoming/Sintel (2010)/Sintel (2010).mkv"
+   }
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.original"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/.complete"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/package.json"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/checksums.sha256"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/version.json"
+  ],
+  [
+   "rmtree",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/hls"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/hls"
+  ],
+  [
+   "rmtree",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/subs"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/subs"
+  ],
+  [
+   "rmtree",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/trickplay"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version/trickplay"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/version"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304/.packaging"
+  ],
+  [
+   "rmdir",
+   "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
+  ],
+  [
+   "unlink",
+   "{tmp}/katalog/.work/staging/.packager-N"
+  ],
+  [
+   "log",
+   {
+    "error": "[Errno 5] Input/output error: '{tmp}\u2026",
+    "event": "packager.item.failed",
+    "exc_info": true,
+    "item_id": "f001aeff-9c18-4183-b51b-51403af2515e",
+    "level": "error"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
+   {
+    "error": "[Errno 5] Input/output error: '{tmp}\u2026",
+    "status": "failed"
+   }
+  ]
+ ]
+}
