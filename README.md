@@ -306,13 +306,28 @@ next run and the clean-up allow for it:
 - What a dead run built gets another name first (`version.ended`,
   `source.ended`, `extra.ended`, in its staging folder). A late rename of it
   into the record then finds nothing.
-- `version/` is removed by the names a run writes there, never by what a
-  listing finds. An original that comes meanwhile stops that, and goes back to
-  its arrival.
-- An add whose package is whole in staging is completed, not built again, and
-  an add that fails moves nothing back: the next run completes it.
+- `version/` is removed by the names a run writes there and those a NAS or a
+  desktop gives its own (`@eaDir`, `.DS_Store`), never by what else a listing
+  finds. An original that comes meanwhile stops that, and goes back to its
+  arrival. That holds with one storage too.
+- An add whose package is on the disk in staging (`"flushed": true` in the
+  run's sentinel) is completed, not built again, and an add that fails moves
+  nothing back: the next run completes it. One whose files did not reach the
+  disk is built again.
+- A copy put into a source record stays there when the run fails: the next run
+  takes it over. On a storage without hard links it is renamed there, never
+  written there.
 - A rename answered with "no such file" is done where its target is there and
   its source is not. That holds with one storage too.
+
+**A rollback** to a packager that knows no `version.ended` costs no original.
+The run's note (`.original`) names the original's place there before the folder
+gets that name. The older packager takes such a note for one it can't read: it
+removes nothing, fails the title's step and names the staging folder. Such a
+title is packaged again once this packager is back, which looks for the original
+in both folders, with one storage too. To go on with the older one, move the
+original by hand from `version/` or `version.ended/` to the note's `from`, then
+remove the staging folder.
 
 The start-up
 clean-up goes through each connected storage by itself, its mark read first,
@@ -1428,7 +1443,8 @@ in it too, which are an add's subtitle files.
 
 - **No file is written over.** A copy is placed with a hard link, which is
   made only where nothing is; where the storage has none, as a new file only
-  (`O_EXCL`), read back and compared. A look that fails with anything but
+  (`O_EXCL`), read back and compared (with several storages: renamed there
+  where a look finds the name free). A look that fails with anything but
   "not there" is no free name: a storage that fails is waited for.
 - **A lock**, `<staging>/.source-<sourceId>.lock` (`flock`), in the work
   tree and not in the title's record, held while the record is written; the
@@ -1450,7 +1466,8 @@ in it too, which are an add's subtitle files.
   second time, 30 s later, as a subtitle file is.
 - **A copy no list names** that this run put there is taken out again,
   whatever error ended the run, `source.json` read again right before. One that
-  can't be told to be this run's stays (`packager.library.copy_left`).
+  can't be told to be this run's stays (`packager.library.copy_left`). With
+  several storages every one stays, for the title's next run.
 
 Without the lock some timings are still left that no read afterwards can
 catch:
@@ -1641,10 +1658,20 @@ stays. So does one that holds the rest of a package half added
 (`packager.sweep.half_added`): it still has the `.complete` to move, and the
 version folder it names holds part of a package, or can't be listed. Once
 `.complete`, moved last, has moved, or that folder holds no part of a package
-or is gone, the entry goes as any other; with several storages it stays while the
-version folder is there without a `.complete`. Nothing goes before two looks say so.
-One an older packager left names no version folder: it stays where its `hls/`
-has moved out of it. One whose `versionDir` is no path stays too.
+or is gone, the entry goes as any other; with several storages one whose
+package is on the disk stays while the version folder is there. Nothing goes
+before two looks say so. One an older packager left names no version folder: it
+stays where its `hls/` has moved out of it. One whose `versionDir` is no path
+stays too.
+
+The sweep and a run never clear one folder at once. Each entry is looked at and
+removed under a lock (`flock`) on `<WORK_ROOT>/staging` itself, and a run holds
+the same one while it puts back what an earlier run left and makes its own
+folder. After that its folder is young, and the sweep passes over it. The sweep
+leaves an entry whose lock another keeps for two minutes. Where the share
+refuses the lock, or the run is another machine's, the sweep asks once more
+right before it removes the folder whether a run has begun in it, and it never
+removes `version/`, `version.ended/` or the note of an original by a listing.
 
 ## Rules report
 
