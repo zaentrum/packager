@@ -37,6 +37,10 @@ When the catalog runs the library v2 layout, both worker records carry a
 two packaging-complete calls take the v2 payload instead, which the
 catalog must take (a 2xx) before the step is done (library.py).
 
+Every call asks for names (mounts.ASK), and a worker record that answers
+with them is turned into this container's paths as it is read, here: the
+fields of ITEM_PLACES and EXTRA_PLACES.
+
 A read the catalog cannot answer raises Unavailable, and a result it has
 not taken Unrecorded: the consumer loops (worker.Messages) leave the
 message uncommitted and ask, or send, again.
@@ -53,17 +57,31 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx
 import structlog
 
 from . import libv2_records as rec
+from . import mounts, names
 from . import storage as storages
 
 log = structlog.get_logger(__name__)
+
+# The fields of a worker record that hold a place, a full path or a file's
+# name (mounts.read), and those of them whose files a run opens: what is not
+# made yet (a staging or a version folder) is not asked of the disk.
+# library.source.libraryPath, build.originalName and original.name are no
+# places.
+ITEM_PLACES = ("path", "subtitleFiles.*.path", "library.root", "library.storage.root",
+               "library.itemDir", "library.source.recordDir", "library.inboxDir",
+               "library.build.stagingDir", "library.build.versionDir", "library.current.dir")
+ITEM_OPENED = ("path", "subtitleFiles.*.path", "library.itemDir", "library.inboxDir")
+EXTRA_PLACES = ("path", "library.storage.root", "library.itemDir", "library.inboxDir",
+                "library.stagingDir", "library.extraDir")
+EXTRA_OPENED = ("path", "library.itemDir", "library.inboxDir")
 
 # Keycloak default for client_credentials is 300 s; refresh 30 s ahead
 # so we never send a token within seconds of expiry.
@@ -218,6 +236,9 @@ class LibraryBuild:
     # The name the original gets in the version folder (original.mkv), for
     # a mode that renames it there (MOVES_ORIGINAL); None for the others.
     original_name: str | None = None
+    # versionDir as the record names it, where it holds names: what goes back
+    # to the catalog. None where it holds full paths.
+    version_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -250,6 +271,8 @@ class ExtraLibrary:
     original: dict[str, Any] | None = None
     # As an item's.
     storage: storages.Storage | None = None
+    # extraDir as the record names it, as LibraryBuild.version_name.
+    extra_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -513,6 +536,12 @@ class ClaimedItem:
     # fails with it.
     library: ItemLibrary | None = None
     library_error: str | None = None
+    # Of a record that holds names: why one of them can't be used here (then
+    # no path of it is opened, and library is None), the names to check on the
+    # disk before a run (mounts.check), and the record's build mode.
+    fault: names.NameFault | None = None
+    opened: tuple[str, ...] = ()
+    mode: str | None = None
 
     @property
     def storage(self) -> storages.Storage | None:
@@ -528,13 +557,23 @@ class ClaimedItem:
         return self.movie_tmdb_id
 
     @classmethod
-    def from_json(cls, body: dict[str, Any]) -> ClaimedItem:
+    def from_json(cls, body: dict[str, Any], record: mounts.Record | None = None) -> ClaimedItem:
+        """`record`: the answer `body` as mounts.read it, its places this
+        container's paths; None reads the body as it is."""
+        sent = body.get("library")
+        if record is not None:
+            body = record.body
+        fault = record.fault if record is not None else None
         library, library_error = None, None
-        if body.get("library") is not None:
+        if body.get("library") is not None and fault is None:
             try:
                 library = parse_item_library(body["library"], body["id"], body.get("type"))
             except LibraryRecordError as e:
                 library_error = str(e)
+        if library is not None and record is not None and record.named:
+            library = replace(library, build=replace(
+                library.build, version_name=_name(sent["build"]["versionDir"])))
+        build = sent.get("build") if isinstance(sent, dict) else None
         return cls(
             id=body["id"],
             type=body["type"],
@@ -552,7 +591,16 @@ class ClaimedItem:
             subtitle_files_withheld=body.get("subtitleFilesWithheld") is True,
             library=library,
             library_error=library_error,
+            fault=fault,
+            opened=record.opened if record is not None else (),
+            mode=build.get("mode") if isinstance(build, dict) else None,
         )
+
+
+def _name(value: str) -> str | None:
+    """A place as the record names it, to report it back in: None for a full
+    path, which goes back as this container has it, as before."""
+    return None if value.startswith("/") else value
 
 
 def _refuses(code: int) -> bool:
@@ -639,21 +687,31 @@ class ClaimedExtra:
     # can't be worked from in library_error.
     library: ExtraLibrary | None = None
     library_error: str | None = None
+    # As an item's.
+    fault: names.NameFault | None = None
+    opened: tuple[str, ...] = ()
 
     @property
     def storage(self) -> storages.Storage | None:
         return self.library.storage if self.library is not None else None
 
     @classmethod
-    def from_json(cls, extra_id: str, body: dict[str, Any]) -> ClaimedExtra:
+    def from_json(cls, extra_id: str, body: dict[str, Any],
+                  record: mounts.Record | None = None) -> ClaimedExtra:
         """The record of `extra_id`, the id the request named: it names
-        the extra's inbox and package folders."""
+        the extra's inbox and package folders. `record` as an item's."""
+        sent = body.get("library")
+        if record is not None:
+            body = record.body
+        fault = record.fault if record is not None else None
         library, library_error = None, None
-        if body.get("library") is not None:
+        if body.get("library") is not None and fault is None:
             try:
                 library = parse_extra_library(body["library"], extra_id)
             except LibraryRecordError as e:
                 library_error = str(e)
+        if library is not None and record is not None and record.named:
+            library = replace(library, extra_name=_name(sent["extraDir"]))
         return cls(
             id=extra_id,
             parent_id=str(body.get("parentId") or ""),
@@ -666,6 +724,8 @@ class ClaimedExtra:
             removed=bool(body.get("removedAt") or body.get("removed")),
             library=library,
             library_error=library_error,
+            fault=fault,
+            opened=record.opened if record is not None else (),
         )
 
 
@@ -727,7 +787,7 @@ class KatalogClient:
             token.encode("ascii")        # as a header carries it
         except Exception as e:
             raise NoToken(_reason(e)) from e
-        return {"Authorization": f"Bearer {token}"}
+        return {"Authorization": f"Bearer {token}", **mounts.ASK}
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         url = f"{self._base}{path}"
@@ -747,8 +807,9 @@ class KatalogClient:
             return resp
         return resp  # type: ignore[return-value]
 
-    def _read(self, path: str, parse: Callable[[Any], Any]) -> Any:
-        """A GET the worker's next step depends on: parse(its JSON), None for
+    def _read(self, path: str, parse: Callable[..., Any], *, headed: bool = False) -> Any:
+        """A GET the worker's next step depends on: parse(its JSON), with the
+        answer's headers too where `headed`, None for
         a 404. Raises Unavailable when no token can be had, no answer comes,
         it is a 5xx or one of AWAY_STATUSES, or it cannot be read, and
         Refused for any other status that is no 2xx."""
@@ -766,7 +827,7 @@ class KatalogClient:
         if not 200 <= code < 300:
             raise Refused(f"http {code}")
         try:
-            return parse(resp.json())
+            return parse(resp.json(), resp.headers) if headed else parse(resp.json())
         except Exception as e:  # an answer nothing can be read from
             raise Unavailable(type(e).__name__, limited=True) from e
 
@@ -795,7 +856,11 @@ class KatalogClient:
         item was deleted between the transcoder producing the event and
         us consuming it) so the caller can commit + skip the message.
         Raises as _read."""
-        return self._read(f"/api/analyze/items/{item_id}", ClaimedItem.from_json)
+        def parse(body: Any, headers: Mapping[str, str]) -> ClaimedItem:
+            return ClaimedItem.from_json(
+                body, mounts.read(body, headers, ITEM_PLACES, ITEM_OPENED))
+
+        return self._read(f"/api/analyze/items/{item_id}", parse, headed=True)
 
     # ------------------------------------------------------------- steps
     def get_steps(self, item_id: str) -> dict[str, str]:
@@ -867,9 +932,9 @@ class KatalogClient:
                   event: str, **ids: str) -> bool | None:
         body: dict[str, Any] = {"status": status}
         if error is not None:
-            body["error"] = _sendable(error)[:500]
+            body["error"] = mounts.as_names(_sendable(error))[:500]
         if details is not None:
-            body["details"] = _sendable(details)
+            body["details"] = mounts.as_names(_sendable(details))
         failure = status == "failed"
 
         def again() -> bool:
@@ -960,8 +1025,11 @@ class KatalogClient:
         None when the catalog doesn't know the extra or has removed it
         (404): the extras loop then logs, commits and skips. Raises as
         _read."""
-        return self._read(f"/api/analyze/extras/{extra_id}",
-                          lambda body: ClaimedExtra.from_json(extra_id, body))
+        def parse(body: Any, headers: Mapping[str, str]) -> ClaimedExtra:
+            return ClaimedExtra.from_json(
+                extra_id, body, mounts.read(body, headers, EXTRA_PLACES, EXTRA_OPENED))
+
+        return self._read(f"/api/analyze/extras/{extra_id}", parse, headed=True)
 
     def upsert_extra_step(
         self,

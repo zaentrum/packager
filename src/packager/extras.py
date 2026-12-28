@@ -68,7 +68,7 @@ from typing import Any
 
 import structlog
 
-from . import apart, library
+from . import apart, library, mounts, names
 from . import storage as storages
 from .events import build_consumer, is_retry, parse_envelope, parse_extra_id
 from .katalog import ClaimedExtra, Handover, KatalogClient, Refused, Unavailable
@@ -94,6 +94,7 @@ from .worker import (
     removed_meanwhile,
     reported,
     unless_finished,
+    unusable,
 )
 
 log = structlog.get_logger(__name__)
@@ -149,7 +150,8 @@ def _fail_extra(extra_id: str, client: KatalogClient, reason: str) -> None:
 
 def _run_failed(extra_id: str, client: KatalogClient, reason: str) -> None:
     """A run of an extra failed: worker.own_failure, on its step."""
-    own_failure(partial(_fail_extra, extra_id, client, reason[:500]), reason[:500])
+    reason = mounts.as_names(reason)[:500]
+    own_failure(partial(_fail_extra, extra_id, client, reason), reason)
 
 
 def _extra_result(
@@ -201,8 +203,25 @@ def _process_extra(
     block packages into its title's extras/<extraId>/ in the library v2
     tree instead (_process_extra_library); one whose block can't be worked
     from fails the step."""
+    if _unplaced(extra, client):
+        return
     with checked(_built_in(extra)):
         _package_one_extra(extra, envelope, client, options)
+
+
+def _unplaced(extra: ClaimedExtra, client: KatalogClient) -> bool:
+    """worker._unplaced for an extra."""
+    fault = extra.fault or mounts.check(extra.opened)
+    if fault is None:
+        return False
+    if fault.answer == names.NOT_MOUNTED:
+        _waits(extra.id, client, f"not-mounted:{fault.volume}")
+    elif fault.answer == names.STORAGE_AWAY:
+        _waits(extra.id, client, storages.WAITS_AWAY)
+    else:
+        log.warning("packager.extra.name_refused", extra_id=extra.id, reason=fault.answer)
+        _run_failed(extra.id, client, unusable(fault))
+    return True
 
 
 def _built_in(extra: ClaimedExtra) -> Path:
@@ -307,7 +326,8 @@ def _package_one_extra(
         # package_item wrote `.failed` into the extra's folder and logged
         # the trace; the live package, if any, is as it was.
         check(e, _built_in(extra))
-        log.exception("packager.extra.failed", extra_id=extra.id, error=str(e)[:300])
+        log.exception("packager.extra.failed", extra_id=extra.id,
+                      error=mounts.as_names(str(e))[:300])
         _run_failed(extra.id, client, str(e))
         return
     seconds = round(time.monotonic() - t0, 2)
@@ -403,7 +423,8 @@ def _process_extra_library(
         raise
     except Exception as e:
         check(e, _built_in(extra))
-        log.exception("packager.extra.failed", extra_id=extra.id, error=str(e)[:300])
+        log.exception("packager.extra.failed", extra_id=extra.id,
+                      error=mounts.as_names(str(e))[:300])
         _run_failed(extra.id, client, str(e))
         return
     seconds = round(time.monotonic() - t0, 2)

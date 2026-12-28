@@ -333,6 +333,30 @@ The start-up
 clean-up goes through each connected storage by itself, its mark read first,
 and touches none while the first storage does not answer.
 
+## File names
+
+Every request to the catalog carries `Zaentrum-File-Names: 1`. An answer with
+the same header names each file by volume and path, `<volume>:/<path>`; one
+without it holds full paths, used as they are. Each answer's header decides.
+
+`MEDIA_VOLUMES` is where this packager has the volumes mounted:
+`media=/var/lib/katalog,fast=/var/lib/katalog-volumes/fast`. Without it,
+`media` is `/var/lib/katalog` and every other volume is
+`/var/lib/katalog-volumes/<name>`. A table that is refused stops the start.
+`PACKAGES_ROOT` and the work root default to their folders on `media`.
+
+- Every place in a record becomes a path of this packager where the record is
+  read. The start-up clean-up looks at this table's own places.
+- Reports and log lines carry names where the record had names.
+- A volume this packager has not got: the step is `pending` with
+  `waits_for=not-mounted:<name>`, no attempt is counted. A volume whose folder
+  is away: `waits_for=storage-away`. A name that is no file's, or one that
+  leads out of the volumes: the step fails with the reason. Nothing is deleted
+  in any of these.
+
+The rule is [zaentrum/schemas](https://github.com/zaentrum/schemas)'s
+`files/v1`; `names.py` is a copy of its reference implementation.
+
 ## Inputs
 
 The transcoder's handoff in `{PACKAGES_ROOT}/_inbox/{itemId}/` (schema:

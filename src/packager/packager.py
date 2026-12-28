@@ -84,7 +84,7 @@ from typing import Any, TypeVar
 
 import structlog
 
-from . import cutoff, fragments, hdr10, hls, measured, regions, storage
+from . import cutoff, fragments, hdr10, hls, measured, mounts, regions, storage
 from . import libv2_records as rec
 from .fonts import font_format, font_names
 from .machine import (
@@ -107,8 +107,9 @@ from .renditions import (
 log = structlog.get_logger("packager")
 
 # Where katalog-stream looks for packaged items. Must match the
-# mountPath in k8s/{analyzer,stream}-deployment.yaml.
-PACKAGES_ROOT = Path("/var/lib/katalog/packages")
+# mountPath in k8s/{analyzer,stream}-deployment.yaml. On the first volume, at
+# this service's own place for it (MEDIA_VOLUMES).
+PACKAGES_ROOT = Path(mounts.media_place()) / "packages"
 
 # Per-category sharding under PACKAGES_ROOT keeps any single directory
 # under ~50 entries even at tens of thousands of items per category —

@@ -25,7 +25,7 @@ import structlog
 import uvicorn
 from fastapi import FastAPI
 
-from . import apart, packager, storage
+from . import apart, mounts, packager, storage
 from .config import Config
 from .extras import run_extras_worker
 from .katalog import KatalogClient
@@ -46,6 +46,7 @@ def _configure_logging() -> None:
         processors=[
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso"),
+            mounts.log_names,       # a name where the record had a name
             structlog.processors.JSONRenderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
@@ -108,7 +109,7 @@ def _sweep_storages(grace_seconds: float, work_root: str,
         return True
     sweeps = [(first, work_root)]
     for name, mark in marked.items():
-        root = str(storage.VOLUMES / name)
+        root = str(storage.place(name))
         if mark.get("platform") != first.platform or mark.get("name") != name:
             log.warning("packager.sweep.not_a_storage_of_this_platform", volume=name)
             continue
@@ -131,6 +132,11 @@ def _sweep_storages(grace_seconds: float, work_root: str,
 def main() -> int:
     _configure_logging()
     log = structlog.get_logger("packager.main")
+    try:
+        mounts.table()
+    except ValueError as e:       # no name would be opened as it was meant
+        log.error("packager.mount_table_refused", error=str(e))
+        return 1
     cfg = Config.from_env()
     log.info(
         "packager.start",

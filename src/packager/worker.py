@@ -27,6 +27,8 @@ Lifecycle contract (mirrors the analyzer + transcoder consumers):
     uncommitted: it is taken up again until the catalog answers, and only
     what is still owed is sent (Messages). A failure is recorded on the
     step of the job, never on another.
+  * A record that names its files by their volumes (mounts.py) has nothing of
+    the title touched where a name can't be used here (_unplaced).
   * A record that says its subtitle files were withheld runs nothing: its
     message waits as for a record that can't be had (_told), and no step is
     written meanwhile.
@@ -81,7 +83,7 @@ from typing import Any
 import httpx
 import structlog
 
-from . import apart, library
+from . import apart, library, mounts, names
 from . import storage as storages
 from .events import (
     build_consumer,
@@ -286,7 +288,8 @@ class Messages:
             except Exception as e:    # not known: the wait goes on, the loop with it
                 if not waits_for.unseen:
                     waits_for.unseen = True
-                    log.exception(f"{self._event}.look_failed", **ids, error=str(e)[:300])
+                    log.exception(f"{self._event}.look_failed", **ids,
+                                  error=mounts.as_names(str(e))[:300])
                 self._again(msg)
                 return
             if why is not None:
@@ -325,7 +328,8 @@ class Messages:
                 # The packaging body reports its own errors on the step;
                 # anything that escapes is a bug. Fail it + commit, to avoid
                 # a poison loop (reprocessing wouldn't help).
-                log.exception(f"{self._event}.process_unexpected", **ids, error=str(e)[:300])
+                log.exception(f"{self._event}.process_unexpected", **ids,
+                              error=mounts.as_names(str(e))[:300])
                 self._fail(place, failed, f"worker bug: {e}", ids)
         except NotReady as e:
             # No title could be packaged now. The work waits, and is not even
@@ -421,6 +425,7 @@ class Messages:
               reason: str, ids: dict[str, str]) -> None:
         # Owed from here on, whatever comes of sending it, with a wait of its
         # own for a catalog's 500.
+        reason = mounts.as_names(reason)      # before it is cut: names, then the length
         self._owed[place] = lambda: failed(reason[:500])
         self._errored.pop(place, None)
         try:
@@ -428,14 +433,16 @@ class Messages:
         except (ValueError, TypeError, httpx.InvalidURL) as e:
             # An id no call can name, so no title's: sending it again meets
             # the same, and the next message would never be reached.
-            log.exception(f"{self._event}.failure_unsendable", **ids, reason=str(e)[:300],
+            log.exception(f"{self._event}.failure_unsendable", **ids,
+                          reason=mounts.as_names(str(e))[:300],
                           error=reason[:500], partition=place[0], offset=place[1])
         except (Unavailable, Unrecorded, storages.Waits):
             raise
         except Exception as e:
             # Anything else says nothing about this title, and would lose the
             # next ones too: the failure stays owed.
-            log.exception(f"{self._event}.failure_unsent", **ids, error=str(e)[:300])
+            log.exception(f"{self._event}.failure_unsent", **ids,
+                          error=mounts.as_names(str(e))[:300])
             raise NotReady(type(e).__name__) from e
 
     def _again(self, msg: Any) -> None:
@@ -585,8 +592,39 @@ def _process_one(
     (_process_library); one whose block can't be worked from fails the
     step, and is never packaged into the package store instead."""
     _told(item)
+    if _unplaced(item, client, PACKAGE_STEP):
+        return
     with checked(_built_in(item)):
         _package_one(item, client, options)
+
+
+def _unplaced(item: ClaimedItem, client: KatalogClient, step: str) -> bool:
+    """Whether the names of a record can't be used here, and what is said of it
+    on the job's step: a volume this packager lacks and a storage that is away
+    wait; a name that is none, and one that leads out of the volumes, fail.
+    Nothing of the title is touched. False for a record of full paths."""
+    fault = item.fault or mounts.check(item.opened)
+    if fault is None:
+        return False
+    if (item.mode == TAKEIN) != (step == TAKEIN_STEP):
+        # Another job's record: the catalog sends the job its record names.
+        log.warning("packager.item.record_of_another_job", item_id=item.id, step=step,
+                    mode=item.mode)
+    elif fault.answer == names.NOT_MOUNTED:
+        _waits(item.id, client, step, f"not-mounted:{fault.volume}")
+    elif fault.answer == names.STORAGE_AWAY:
+        _waits(item.id, client, step, storages.WAITS_AWAY)
+    else:
+        log.warning("packager.item.name_refused", item_id=item.id, reason=fault.answer)
+        _run_failed(item.id, client, unusable(fault), step=step)
+    return True
+
+
+def unusable(fault: names.NameFault) -> str:
+    """Why a step failed for a name of its record, in words."""
+    words = {names.MALFORMED: "is not a file's name",
+             names.OUTSIDE: "leads out of the volumes this packager reads"}
+    return f"worker record: a name in it {words[fault.answer]} ({fault.answer})"
 
 
 def _told(item: ClaimedItem) -> None:
@@ -749,7 +787,8 @@ def _package_one(
         # package_item already wrote `.failed` to the package dir and
         # logged the trace; surface the message into the audit row so
         # ops can see why it failed without grepping pod logs.
-        log.exception("packager.item.failed", item_id=item.id, error=str(e)[:300])
+        log.exception("packager.item.failed", item_id=item.id,
+                      error=mounts.as_names(str(e))[:300])
         _run_failed(item.id, client, str(e))
         return
 
@@ -928,7 +967,8 @@ def _process_library(
         raise
     except Exception as e:
         check(e, _built_in(item))
-        log.exception("packager.item.failed", item_id=item.id, error=str(e)[:300])
+        log.exception("packager.item.failed", item_id=item.id,
+                      error=mounts.as_names(str(e))[:300])
         _run_failed(item.id, client, str(e))
         return
     seconds = round(time.monotonic() - t0, 2)
@@ -1002,7 +1042,7 @@ def _finish_deleting(item: ClaimedItem) -> None:
     where the staging folder says whose they are, for the version the
     catalog has recorded, its step done. Left there, the folder would pass
     a later run without a handoff for this one (library.recorded_run)."""
-    if item.library is None:
+    if item.library is None or mounts.check(item.opened) is not None:
         return
     lib = item.library
     for inbox in (Path(lib.inbox_dir),
@@ -1020,6 +1060,8 @@ def _process_takein(item: ClaimedItem, client: KatalogClient) -> None:
     fails the step; one whose mode is not takein is another job's — the
     catalog sends the job its record names — and is only acked."""
     _told(item)
+    if _unplaced(item, client, TAKEIN_STEP):
+        return
     with checked(_built_in(item)):
         _take_one_in(item, client)
 
@@ -1074,7 +1116,8 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
         raise
     except Exception as e:
         check(e, _built_in(item))
-        log.exception("packager.takein.failed", item_id=item.id, error=str(e)[:300])
+        log.exception("packager.takein.failed", item_id=item.id,
+                      error=mounts.as_names(str(e))[:300])
         _run_failed(item.id, client, str(e), step=TAKEIN_STEP)
         return
     seconds = round(time.monotonic() - t0, 2)
@@ -1134,7 +1177,8 @@ def _run_failed(
     item_id: str, client: KatalogClient, reason: str, *, step: str = PACKAGE_STEP,
 ) -> None:
     """A run of an item failed: own_failure, on its step."""
-    own_failure(partial(_fail_item, item_id, client, step, reason[:500]), reason[:500])
+    reason = mounts.as_names(reason)[:500]
+    own_failure(partial(_fail_item, item_id, client, step, reason), reason)
 
 
 def reported(word: str, waiting: str | None, runs: str,

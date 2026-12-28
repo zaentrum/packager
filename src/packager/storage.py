@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import mounts
+
 # A storage's mark, at its top: {"platform", "storage", "name"}.
 MARK = ".storage.json"
 # How long a mark may take to answer.
@@ -184,17 +186,26 @@ def answered(storage: Storage) -> float | None:
     return _answers.get((storage.root, storage.platform, storage.id))
 
 
+def place(name: str) -> Path:
+    """Where the further volume `name` is mounted here: by this service's mount
+    table, else in VOLUMES."""
+    own = mounts.own_places()
+    return VOLUMES / name if own is None else Path(own[name])
+
+
 def volumes() -> dict[str, tuple[Any, str | None]]:
     """The further volumes that bear a mark, or could not be asked, by name:
     (the mark, why not). Empty without further volumes, which asks nothing of
-    any."""
+    any. With a mount table of its own this service has the volumes the table
+    names; else every folder of VOLUMES is one."""
+    own = mounts.own_places()
     try:
-        names = sorted(os.listdir(VOLUMES))
+        every = sorted(os.listdir(VOLUMES) if own is None else own)
     except OSError:
         return {}
     found = {}
-    for name in names:
-        doc, why = look(VOLUMES / name)
+    for name in every:
+        doc, why = look(place(name))
         if why != "":
             found[name] = (doc, why)
     return found

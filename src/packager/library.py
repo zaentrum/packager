@@ -79,7 +79,7 @@ from typing import Any
 import structlog
 
 from . import libv2_records as rec
-from . import records, storage
+from . import mounts, records, storage
 from .katalog import (
     _UUID,
     ADD,
@@ -91,6 +91,7 @@ from .katalog import (
     ItemLibrary,
 )
 from .machine import NotReady, make_below, make_beside, make_folder, note_room
+from .names import NameFault
 from .packager import (
     _DENIED,
     _NO_WAIT_MENDS,
@@ -184,8 +185,10 @@ def open_staging(staging_dir: Path, run: dict[str, Any] | None = None) -> None:
 
 
 def _run(lib: ItemLibrary, handoff: str | None) -> dict[str, Any]:
+    name = lib.build.version_name    # where the record holds names (half_added)
     return {"mode": lib.build.mode, "sourceId": lib.source.source_id, "handoff": handoff,
-            "versionDir": lib.build.version_dir}
+            "versionDir": lib.build.version_dir,
+            **({"versionName": name} if name else {})}
 
 
 def run_of(staging_dir: Path) -> dict[str, Any] | None:
@@ -508,6 +511,12 @@ def half_added(staging_dir: Path) -> bool:
     try:
         run = json.loads((staging_dir / SENTINEL).read_bytes())
         vdir = run["versionDir"]
+        # A run of a record that held names: by this service's own place for
+        # the volume, which may be another than the run's.
+        if isinstance(name := run.get("versionName"), str):
+            vdir = mounts.table().path(name)
+    except NameFault:
+        return True               # a volume this service lacks: nothing is known
     except (OSError, ValueError, TypeError, KeyError):
         return not os.path.lexists(staged / "hls")
     if not isinstance(vdir, str) or not vdir:
@@ -2090,11 +2099,13 @@ def version_payload(lib: ItemLibrary, placed: Placed, source: dict[str, Any]) ->
     run renamed it there: the catalog moves the item's path to it as it
     records the version. A version taken in (takenIn) names no package:
     the catalog records it without one, and the item plays from its
-    original."""
+    original. Where the record held names, the version folder and the
+    original in it go back as names."""
+    name = lib.build.version_name
     if placed.package is None:
         payload: dict[str, Any] = {
             "layout": "v2",
-            "versionId": lib.build.version_id, "versionDir": lib.build.version_dir,
+            "versionId": lib.build.version_id, "versionDir": name or lib.build.version_dir,
             "sourceId": lib.source.source_id, "sourceRecorded": True,
             "takenIn": True,
             "sidecars": [],
@@ -2104,7 +2115,7 @@ def version_payload(lib: ItemLibrary, placed: Placed, source: dict[str, Any]) ->
         payload = {
             "layout": "v2",
             "versionId": lib.build.version_id, "packageId": placed.package.get("packageId"),
-            "versionDir": lib.build.version_dir,
+            "versionDir": name or lib.build.version_dir,
             "complete": placed.complete,
             "sourceId": lib.source.source_id, "sourceRecorded": True,
             "package": placed.package,
@@ -2112,7 +2123,9 @@ def version_payload(lib: ItemLibrary, placed: Placed, source: dict[str, Any]) ->
             "source": source,
         }
     if placed.original is not None:
-        payload["original"] = {"path": str(placed.original), "name": placed.original.name}
+        payload["original"] = {
+            "path": f"{name}/{placed.original.name}" if name else str(placed.original),
+            "name": placed.original.name}
     return payload
 
 
@@ -2311,7 +2324,7 @@ def extra_payload(
 ) -> dict[str, Any]:
     """POST /api/extras/{id}/packaging-complete, v2 (contract section 2.6)."""
     return {
-        "layout": "v2", "extraId": extra_id, "extraDir": lib.extra_dir,
+        "layout": "v2", "extraId": extra_id, "extraDir": lib.extra_name or lib.extra_dir,
         "packageId": placed.package.get("packageId"), "complete": placed.complete,
         "package": placed.package, "source": source,
     }

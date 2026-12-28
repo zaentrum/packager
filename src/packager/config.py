@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from .mounts import media_place
 from .packager import PackageOptions
 
 DEFAULT_TOPIC_PREFIX = "stube."
@@ -102,8 +103,8 @@ class Config:
             ),
             produce_topic=os.environ.get("PRODUCE_TOPIC", ""),
             error_sleep_seconds=float(os.environ.get("ERROR_SLEEP_SECONDS", "60")),
-            packages_root=os.environ.get("PACKAGES_ROOT", "/var/lib/katalog/packages"),
-            work_root=os.environ.get("WORK_ROOT", "").strip() or "/var/lib/katalog/.work",
+            packages_root=os.environ.get("PACKAGES_ROOT", f"{media_place()}/packages"),
+            work_root=os.environ.get("WORK_ROOT", "").strip() or f"{media_place()}/.work",
             segment_seconds=int(os.environ.get("SEGMENT_SECONDS", "6")),
             surround_audio=surround,
             surround_bitrate=os.environ.get("SURROUND_BITRATE", "448k"),
