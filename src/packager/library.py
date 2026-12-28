@@ -502,6 +502,19 @@ def _rename(src: Path, dst: Path) -> None:
             raise
 
 
+def _write_down(path: Path, doc: dict[str, Any]) -> None:
+    """A staging folder's note or sentinel in one rename, on the disk. Its
+    draft has a name of its own: a killed run's rename of one, landing late,
+    never moves this one half written."""
+    draft = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    with open(draft, "wb") as f:
+        f.write(rec.json_bytes(doc))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(draft, path)
+    storage.flush_names(path.parent)
+
+
 def move_original_in(original: Path, staged: Path, staging_dir: Path) -> None:
     """Rename the original into the staged version folder, as `staged`:
     the last step before that folder is renamed into the record. The note
@@ -515,13 +528,7 @@ def move_original_in(original: Path, staged: Path, staging_dir: Path) -> None:
     if os.path.lexists(staged):
         raise PackageError(f"{staged} is there already")
     note = staging_dir / ORIGINAL_NOTE
-    draft = staging_dir / f"{ORIGINAL_NOTE}.tmp"
-    with open(draft, "wb") as f:
-        f.write(rec.json_bytes({"from": str(original), "to": str(staged)}))
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(draft, note)
-    storage.flush_names(staging_dir)
+    _write_down(note, {"from": str(original), "to": str(staged)})
     try:
         _rename(original, staged)
     except OSError as e:
@@ -550,7 +557,12 @@ def restore_original(staging_dir: Path) -> bool:
     original into the staged folder or of that folder into the record. So
     the folder gets another name first (_aside): it is then in the record,
     its original in it, or never will be. And the note goes only once that
-    folder is gone, which nothing can be renamed into any more."""
+    folder is gone, which nothing can be renamed into any more.
+
+    The note names the folder's other name before the folder has it. A
+    packager that knows no such folder (an older one, after a rollback) takes
+    such a note for one it can't read, and touches nothing. This one looks
+    in both, with one storage too: it may have been one of several."""
     note = staging_dir / ORIGINAL_NOTE
     if not os.path.lexists(note):
         return True
@@ -560,14 +572,15 @@ def restore_original(staging_dir: Path) -> bool:
     except (OSError, ValueError, TypeError, KeyError) as e:
         log.error("packager.library.original_note_unreadable", note=str(note), error=str(e)[:200])
         return False
-    if not came_from.is_absolute() or staged.parent != staging_dir / "version":
+    folders = _version_folders(staging_dir)
+    if not came_from.is_absolute() or staged.parent not in folders:
         log.error("packager.library.original_note_unreadable", note=str(note),
                   error=f"from {came_from}, to {staged}")
         return False
     if storage.current is None:
-        back = _put_back(staged, came_from)
+        back = all([_put_back(folder / staged.name, came_from) for folder in folders])
     else:
-        back = _taken_back(staging_dir, staged.name, came_from)
+        back = _taken_back(staging_dir, staged, came_from)
     if not back:
         return False
     try:
@@ -602,21 +615,24 @@ def _put_back(staged: Path, came_from: Path) -> bool:
     return True
 
 
-def _taken_back(staging_dir: Path, name: str, came_from: Path) -> bool:
+def _taken_back(staging_dir: Path, staged: Path, came_from: Path) -> bool:
     """_put_back on a storage of several, until the staged folder is gone
-    (restore_original)."""
+    (restore_original). `staged`: where the note says the original is."""
     version, ended = _version_folders(staging_dir)
+    aside = ended / staged.name
     try:
+        if staged != aside and os.path.lexists(version):    # else it went into the record
+            _write_down(staging_dir / ORIGINAL_NOTE, {"from": str(came_from), "to": str(aside)})
         for _ in range(_LOOKS):
             _aside(version)
-            if not _put_back(ended / name, came_from):
+            if not _put_back(aside, came_from):
                 return False
             if _remove_version(ended):
                 return True
         why = "its folder is not empty"
     except OSError as e:
         why = str(e)[:200]
-    log.error("packager.library.original_not_restored", original=str(ended / name),
+    log.error("packager.library.original_not_restored", original=str(aside),
               to=str(came_from), error=why)
     return False
 

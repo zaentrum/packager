@@ -101,15 +101,18 @@ class Late:
             yield count
 
 
-def _several(kind: str, folder: Path, mp: pytest.MonkeyPatch) -> Rig:
-    """A title whose storage is the share, its run in this process."""
-    rig = _rig(kind, folder, mp)
-    root = rig.share.lib
+def _one_of_several(root: Path, mp: pytest.MonkeyPatch) -> None:
     (root / storage.MARK).write_text(json.dumps(
         {"platform": "platform", "storage": "storage", "name": "media"}))
     mp.setattr(storage, "current", storage.Storage("storage", "media", "platform", str(root)))
     mp.setattr(storage, "_was_away", False)
-    mp.setattr(library, "_waits", lambda _sdir: None)
+
+
+def _several(kind: str, folder: Path, mp: pytest.MonkeyPatch) -> Rig:
+    """A title whose storage is the share, its run in this process."""
+    rig = _rig(kind, folder, mp)
+    _one_of_several(rig.share.lib, mp)
+    mp.setattr(library, "_waits", lambda _path: None)
     if kind == "add-v2":            # the catalog names the copy in the title's record
         rig._record["subtitleFiles"][0]["path"] = str(rig.share.source_dir / "subtitle-1.en.srt")
     return rig
@@ -307,6 +310,24 @@ def test_a_draft_that_comes_into_a_folder_being_removed_goes_with_it(
     assert came and not folder.exists()
 
 
+def test_a_draft_that_lands_late_is_never_the_next_runs(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = _several("item-v2", tmp_path, monkeypatch)
+    note = rig.share.staging / library.ORIGINAL_NOTE
+    note.parent.mkdir(parents=True)
+    late, fsync = Late(rig), os.fsync
+    with late.kills(1), suppress(_Killed):
+        library._write_down(note, {"of": "the killed run"})
+
+    def lands(fd: int) -> None:         # the next one's draft is there, not yet renamed
+        late.land()
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", lands)
+    library._write_down(note, {"of": "the next run"})
+    assert json.loads(note.read_bytes()) == {"of": "the next run"}
+
+
 def test_an_add_that_fails_moves_nothing_back_and_is_completed(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A rename back that landed late would take a part out of the package.
@@ -326,6 +347,67 @@ def test_an_add_that_fails_moves_nothing_back_and_is_completed(
     rig.catalog.errors.clear()
     _run_until_done(rig)
     assert rig.catalog.errors == [] and rig.package_whole() and rig.binaries.builds == 1
+
+
+@pytest.mark.parametrize("kind", ["item-v2", "takein-v2"])
+def test_a_packager_that_knows_no_folder_aside_touches_no_original_there(
+        kind: str, tmp_path: Path) -> None:
+    """An older one, after a rollback: it goes by the note, puts back what
+    that says is in version/, and leaves a folder whose note says anything
+    else. So wherever this one is killed while it puts an original back, the
+    note names its place, or one the other one doesn't know."""
+    seen = set()
+    for number in range(1, 20):
+        for carried_out in (False, True):
+            with pytest.MonkeyPatch.context() as mp:
+                rig = _several(kind, tmp_path / f"{number}-{carried_out}", mp)
+                film = rig.share.original.read_bytes()
+                _ended_with_its_original_in_staging(rig)
+                late = Late(rig)
+                with late.kills(number), suppress(_Killed):
+                    rig.run()
+                if carried_out:
+                    late.land()
+                [there] = _films(rig, film)
+                staging = rig.share.staging
+                if there.is_relative_to(staging):
+                    note = json.loads((staging / library.ORIGINAL_NOTE).read_bytes())
+                    to = Path(note["to"])
+                    assert note["from"] == str(rig.share.original)
+                    assert to == there or to.parent != staging / "version", number
+                    seen.add((there.parent.name, to.parent.name))
+        if late.sent is None:
+            break
+    assert seen == {("version", "version"), ("version", "version.ended"),
+                    ("version.ended", "version.ended")}
+
+
+@pytest.mark.parametrize("kind", ["item-v2", "takein-v2"])
+def test_an_original_aside_goes_back_with_one_storage_too(
+        kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The further storages are taken away again after a run put a dead one's
+    folder aside."""
+    rig = _several(kind, tmp_path, monkeypatch)
+    film = rig.share.original.read_bytes()
+    _ended_with_its_original_in_staging(rig)
+    late = Late(rig)
+    for to in (library.ORIGINAL_NOTE, "version.ended"):
+        with late.kills(1), suppress(_Killed):
+            rig.run()
+        assert late.sent is not None and Path(late.sent[1]).name == to
+        late.land()
+    held = rig.share.staging / "version.ended" / "original.mkv"
+    assert held.read_bytes() == film
+    monkeypatch.setattr(storage, "current", None)
+
+    rig.share.original.write_text("another file")   # it can't go back: the step says where it is
+    rig.run()
+    assert held.read_bytes() == film and str(held) in rig.catalog.errors[0]
+    rig.share.original.unlink()
+    rig.catalog.errors.clear()
+    _run_until_done(rig)
+    assert _films(rig, film) == [rig.share.version_dir / "original.mkv"]
+    assert rig.catalog.errors == [] and rig.catalog.steps[rig.step] == "done"
 
 
 @pytest.mark.parametrize("kind", ["item-v2", "takein-v2"])
