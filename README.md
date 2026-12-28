@@ -270,6 +270,32 @@ be a newer encode's, so leave it.
 A takein, and a run that reports a version of an earlier encode, delete no
 handoff. The transcoder empties an inbox before it writes to it.
 
+## Titles on several storages
+
+With several storages a worker record names its title's as `library.storage`
+(`id`, `name`, `platform`, `root`). With one it names none, and nothing of this
+section applies. The first storage holds the package store; each further one is
+mounted at its `root`, under `/var/lib/katalog-volumes/<name>`.
+
+Each storage bears a mark at its top, `.storage.json`. A storage that is
+missing, empty, bears another mark or does not answer within 10 seconds is
+away, never a storage that lost its files.
+
+| Met | Result |
+| --- | --- |
+| a record's read answered `503` with `reason` `storage-away` or `no-room` | nothing reported, the message done with: the catalog sends it again |
+| the storage away before a run | step `pending`, `waits_for=storage-away`; the next title |
+| the storage away under a run | waited for up to 2 minutes, then the run and its tools killed; step as above |
+| a killed run that has not ended | no title of its storage begun until it has |
+| no room, or a quota, for a write | what the run wrote taken away; step `pending`, `waits_for=no-room` |
+
+A run for such a title is a process of its own, and the storage's mark is read
+every 5 seconds meanwhile: the mark decides, not the run's pace. The mark is
+read again right before anything is deleted. A package is put in place after
+its files are on the disk, and stays on its title's storage. The start-up
+clean-up goes through each connected storage by itself, its mark read first,
+and touches none while the first storage does not answer.
+
 ## Inputs
 
 The transcoder's handoff in `{PACKAGES_ROOT}/_inbox/{itemId}/` (schema:
