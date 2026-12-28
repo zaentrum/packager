@@ -18,6 +18,7 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -883,6 +884,10 @@ def test_main_runs_the_extras_loop_beside_the_items(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(main, "run_worker", loop("items"))
     monkeypatch.setattr(main, "run_extras_worker", loop("extras"))
     monkeypatch.setattr(main.uvicorn, "run", serve)
+    # No report of the rules: its thread would ask for a token after the test is over,
+    # and log into whichever test runs then.
+    monkeypatch.setattr(main, "RulesReporter",
+                        lambda *_a: SimpleNamespace(run=lambda **_kw: None))
     assert main.main() == 0
 
     assert ready == [{"ok": True, "extras": True}]
