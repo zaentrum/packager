@@ -708,10 +708,6 @@
    null
   ],
   [
-   "unlink",
-   "{tmp}/katalog/.work/staging/.packager-N"
-  ],
-  [
    "log",
    {
     "error": "unreadable renditions.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
@@ -754,10 +750,6 @@
    "GET",
    "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps",
    null
-  ],
-  [
-   "unlink",
-   "{tmp}/katalog/.work/staging/.packager-N"
   ],
   [
    "log",
@@ -1528,10 +1520,6 @@
     "version_id": "9a2e4f6a-2222-4b3c-9d4e-5f6071829304",
     "video_renditions": 1
    }
-  ],
-  [
-   "unlink",
-   "{tmp}/katalog/.work/staging/.packager-N"
   ],
   [
    "log",
@@ -2637,10 +2625,6 @@
   [
    "rmdir",
    "{tmp}/katalog/.work/staging/9a2e4f6a-2222-4b3c-9d4e-5f6071829304"
-  ],
-  [
-   "unlink",
-   "{tmp}/katalog/.work/staging/.packager-N"
   ],
   [
    "log",

@@ -99,6 +99,10 @@ class World:
         here = str(self.tmp)
 
         def note(what: str, *paths: Any) -> None:
+            # A tempfile.TemporaryFile's own name is the standard library's, unlinked by
+            # hand on some systems and never made on others.
+            if any(".packager-" in str(p) for p in paths):
+                return
             if any(str(p).startswith(here) for p in paths):
                 self.said.append([what, *(str(p) for p in paths)])
 
@@ -127,7 +131,6 @@ class World:
         out = re.sub(r"\.[0-9a-f]{8}\.tmp", ".N.tmp", out)
         out = re.sub(r"dur_s=[0-9.]+", "dur_s=N", out)
         out = re.sub(r'("(?:seconds|elapsed_s)": )[0-9.]+', r'\1"N"', out)
-        out = re.sub(r"\.packager-[A-Za-z0-9_]{8}", ".packager-N", out)  # tempfile's name
         out = re.sub(r'("packagedAt": )"[^"]+"', r'\1"N"', out)          # the clock
         return out
 
