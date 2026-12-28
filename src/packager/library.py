@@ -89,7 +89,7 @@ from .katalog import (
     ExtraLibrary,
     ItemLibrary,
 )
-from .machine import NotReady, make_below, make_beside, make_folder
+from .machine import NotReady, make_below, make_beside, make_folder, note_room
 from .packager import (
     _DENIED,
     _NO_WAIT_MENDS,
@@ -171,7 +171,7 @@ def open_staging(staging_dir: Path, run: dict[str, Any] | None = None) -> None:
     (run_of). Raises PackageError, removing nothing, when it holds one
     that can't be put back."""
     if os.path.lexists(staging_dir):
-        if not releasable(staging_dir):
+        if not _emptied(staging_dir):
             raise PackageError(kept(staging_dir))
         _rmtree(staging_dir)
     work_root = staging_dir.parents[1]      # <workRoot>/staging/<version or extra>
@@ -306,9 +306,77 @@ def packaged_handoff(staging_dir: str, handoff: str | None) -> str | None:
 def remove_staging(staging_dir: Path) -> None:
     """Best effort: the startup sweep takes what this leaves. An original
     a run renamed into it goes back first; a folder that still holds one
-    stays (releasable)."""
-    if os.path.lexists(staging_dir) and releasable(staging_dir) and not _remove(staging_dir):
-        log.warning("packager.staging.cleanup_failed", dir=str(staging_dir))
+    stays (_emptied)."""
+    try:
+        if not os.path.lexists(staging_dir) or not _emptied(staging_dir) \
+                or _remove(staging_dir):
+            return
+    except OSError as e:
+        log.warning("packager.remove_failed", path=str(staging_dir), error=str(e)[:200])
+    log.warning("packager.staging.cleanup_failed", dir=str(staging_dir))
+
+
+def _emptied(staging_dir: Path) -> bool:
+    """Whether a staging folder may now be removed as a whole: any original
+    in it is back where it came from (releasable), and the version folder it
+    was built in is gone, by the names a run writes there and never by what a
+    listing finds (_remove_version). A step of a run that was killed may land
+    in between (a storage of several, storage.py): what it brings stops the
+    removal of that folder, and is looked at again. False, logged, where
+    something stays."""
+    for _ in range(_LOOKS):
+        if not releasable(staging_dir):
+            return False
+        if storage.current is not None:
+            for name in ("version", "source", "extra"):
+                _aside(staging_dir / name)
+        if all([_remove_version(folder) for folder in _version_folders(staging_dir)]):
+            return True
+    log.error("packager.staging.holds_files", dir=str(staging_dir),
+              files=[str(p) for p in _strays(staging_dir)])
+    return False
+
+
+# What a folder of a run that has ended is called while it is removed.
+_ENDED = ".ended"
+# How often a folder is looked at that something may still be moved into.
+_LOOKS = 3
+
+
+def _aside(folder: Path) -> None:
+    """Give a folder a killed run built another name before it is touched: a
+    rename of it into the record that the run had sent, and that the storage
+    carries out late, then finds nothing, instead of a folder half removed or
+    one without its original."""
+    with suppress(FileNotFoundError):
+        os.rename(folder, folder.with_name(folder.name + _ENDED))
+
+
+def _version_folders(staging_dir: Path) -> tuple[Path, Path]:
+    return staging_dir / "version", staging_dir / f"version{_ENDED}"
+
+
+def _remove_version(folder: Path) -> bool:
+    """Remove a staged version folder by the names a run writes in it. False
+    where it then still holds something: an original, renamed into it only
+    now."""
+    if folder.is_symlink() or not folder.is_dir():
+        return True
+    storage.ensure()
+    for name in (*reversed(CHAIN), VERSION_RECORD):
+        (folder / name).unlink(missing_ok=True)
+    for name in rec.PACKAGE_DIRS:
+        if os.path.lexists(folder / name):
+            _rmtree(folder / name)
+    try:
+        os.rmdir(folder)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        if e.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            raise
+        return False
+    return True
 
 
 def sweep_staging(work_root: Path, stale_after_seconds: float = STALE_STAGING_SECONDS) -> int:
@@ -332,7 +400,13 @@ def sweep_staging(work_root: Path, stale_after_seconds: float = STALE_STAGING_SE
         # may be of a share that was away for it.
         if half_added(entry) or half_added(entry):
             log.warning("packager.sweep.half_added", dir=str(entry))
-        elif _remove(entry):
+            continue
+        try:
+            gone = _emptied(entry) and _remove(entry)
+        except OSError as e:
+            log.warning("packager.remove_failed", path=str(entry), error=str(e)[:200])
+            gone = False
+        if gone:
             log.info("packager.sweep.dead_staging", dir=str(entry))
             removed += 1
     log.info("packager.sweep.staging_done", entries=len(entries), removed=removed,
@@ -347,7 +421,9 @@ def half_added(staging_dir: Path) -> bool:
     renamed last, and the version folder its sentinel names holds part of a
     package, or can't be listed. A sentinel that names none (an older
     packager's) says it by hls/, renamed first, being gone; one whose
-    versionDir is no path says nothing, and its folder is kept."""
+    versionDir is no path says nothing, and its folder is kept. On a storage
+    of several the version folder being there is enough: the first of the
+    renames may still land (storage.py)."""
     staged = staging_dir / "version"
     try:
         os.stat(staged / COMPLETE)
@@ -362,7 +438,7 @@ def half_added(staging_dir: Path) -> bool:
     if not isinstance(vdir, str) or not vdir:
         return True
     try:
-        return bool(_package_parts(Path(vdir)))
+        return bool(_package_parts(Path(vdir))) or storage.current is not None
     except FileNotFoundError:
         return False              # no version folder: nothing to complete
     except OSError:
@@ -378,11 +454,7 @@ def releasable(staging_dir: Path) -> bool:
     if not restore_original(staging_dir):
         return False
     try:
-        with os.scandir(staging_dir / "version") as it:
-            strays = sorted(e.name for e in it
-                            if e.name not in _RECORDS and not e.is_dir(follow_symlinks=False))
-    except (FileNotFoundError, NotADirectoryError):
-        strays = []
+        strays = [str(p) for p in _strays(staging_dir)]
     except OSError as e:
         strays = [f"(version/ can't be listed: {str(e)[:200]})"]
     if strays:
@@ -391,11 +463,43 @@ def releasable(staging_dir: Path) -> bool:
     return True
 
 
+def _strays(staging_dir: Path) -> list[Path]:
+    """What a staged version folder holds that no run built: an original."""
+    found: list[Path] = []
+    for folder in _version_folders(staging_dir):
+        with suppress(FileNotFoundError, NotADirectoryError), os.scandir(folder) as it:
+            found += sorted(
+                Path(e.path) for e in it if e.name not in _RECORDS
+                and not (e.name in rec.PACKAGE_DIRS and e.is_dir(follow_symlinks=False)))
+    return found
+
+
 def kept(staging_dir: Path) -> str:
     """Why a run can't start, or go on, from a staging folder that holds an
-    original."""
-    return (f"{staging_dir} holds an original that can't be put back where it came from: "
+    original, and where that is."""
+    try:
+        held = "".join(f" ({p})" for p in _strays(staging_dir)[:1])
+    except OSError:
+        held = ""
+    return (f"{staging_dir} holds an original that can't be put back where it came from{held}: "
             f"the folder stays as it is, for an operator (the packager's log says more)")
+
+
+def _moved(src: Path, dst: Path) -> bool:
+    """Whether a rename that failed was carried out all the same: a share's
+    client asks again where its server went away before it answered, and the
+    second answer is "no such file". The caller saw nothing at `dst` before."""
+    return os.path.lexists(dst) and not os.path.lexists(src)
+
+
+def _rename(src: Path, dst: Path) -> None:
+    """os.rename, of which "no such file" is no failure where it was carried
+    out (_moved)."""
+    try:
+        os.rename(src, dst)
+    except FileNotFoundError:
+        if not _moved(src, dst):
+            raise
 
 
 def move_original_in(original: Path, staged: Path, staging_dir: Path) -> None:
@@ -417,10 +521,12 @@ def move_original_in(original: Path, staged: Path, staging_dir: Path) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.replace(draft, note)
+    storage.flush_names(staging_dir)
     try:
-        os.rename(original, staged)
+        _rename(original, staged)
     except OSError as e:
-        note.unlink(missing_ok=True)          # nothing moved
+        if not os.path.lexists(staged):
+            note.unlink(missing_ok=True)      # nothing moved
         if e.errno == errno.EXDEV:
             raise PackageError(
                 f"the original {original} is not on the library's file system, so it can't be "
@@ -438,7 +544,13 @@ def restore_original(staging_dir: Path) -> bool:
     was moved in, it is back, or it went into the record with its version
     — and the note is gone; False, logged, when one is there that can't
     be put back. A folder it came from that is gone is made again, only
-    beside the staged original (machine.make_beside)."""
+    beside the staged original (machine.make_beside).
+
+    On a storage of several a rename the run had sent may still land, of the
+    original into the staged folder or of that folder into the record. So
+    the folder gets another name first (_aside): it is then in the record,
+    its original in it, or never will be. And the note goes only once that
+    folder is gone, which nothing can be renamed into any more."""
     note = staging_dir / ORIGINAL_NOTE
     if not os.path.lexists(note):
         return True
@@ -452,26 +564,61 @@ def restore_original(staging_dir: Path) -> bool:
         log.error("packager.library.original_note_unreadable", note=str(note),
                   error=f"from {came_from}, to {staged}")
         return False
-    if os.path.lexists(staged):
-        why = None
-        if os.path.lexists(came_from):
-            why = "a file is there"
-        else:
-            try:
-                make_beside(staged, came_from.parent)
-                os.rename(staged, came_from)
-            except OSError as e:
-                why = str(e)[:200]
-        if why is not None:
-            log.error("packager.library.original_not_restored", original=str(staged),
-                      to=str(came_from), error=why)
-            return False
-        log.warning("packager.library.original_restored", original=str(came_from))
+    if storage.current is None:
+        back = _put_back(staged, came_from)
+    else:
+        back = _taken_back(staging_dir, staged.name, came_from)
+    if not back:
+        return False
     try:
         note.unlink(missing_ok=True)
     except OSError as e:
         log.warning("packager.library.original_note_left", note=str(note), error=str(e)[:200])
     return True
+
+
+def _put_back(staged: Path, came_from: Path) -> bool:
+    """An original at `staged`, if one is there, back to `came_from`, never
+    over another file. False, logged, where it can't be."""
+    if not os.path.lexists(staged):
+        return True
+    why = None
+    if os.path.lexists(came_from):
+        if os.path.lexists(staged):          # else it went back between the two looks
+            why = "a file is there"
+    else:
+        try:
+            make_beside(staged, came_from.parent)
+            os.rename(staged, came_from)
+            storage.flush_names(came_from.parent)
+        except OSError as e:
+            if not _moved(staged, came_from):
+                why = str(e)[:200]
+    if why is not None:
+        log.error("packager.library.original_not_restored", original=str(staged),
+                  to=str(came_from), error=why)
+        return False
+    log.warning("packager.library.original_restored", original=str(came_from))
+    return True
+
+
+def _taken_back(staging_dir: Path, name: str, came_from: Path) -> bool:
+    """_put_back on a storage of several, until the staged folder is gone
+    (restore_original)."""
+    version, ended = _version_folders(staging_dir)
+    try:
+        for _ in range(_LOOKS):
+            _aside(version)
+            if not _put_back(ended / name, came_from):
+                return False
+            if _remove_version(ended):
+                return True
+        why = "its folder is not empty"
+    except OSError as e:
+        why = str(e)[:200]
+    log.error("packager.library.original_not_restored", original=str(ended / name),
+              to=str(came_from), error=why)
+    return False
 
 
 # ---------------------------------------------------------------- the chain
@@ -510,20 +657,21 @@ def place(staged: Path, target: Path) -> bool:
     anything: False when the target is there already, whole or not (the
     caller says which it may be). Its parent is made as needed, beside the
     staged folder (machine.make_beside): with that gone, or the share,
-    nothing is made. On a storage of several, what is renamed is on the disk
-    first (storage.flush)."""
+    nothing is made. On a storage of several, the caller has what is renamed
+    on the disk first (storage.flush), and the rename is, once this
+    returns."""
     if os.path.lexists(target):
         return False
-    storage.flush(staged)
     make_beside(staged, target.parent)
     try:
-        os.rename(staged, target)
+        _rename(staged, target)
     except OSError as e:
         if e.errno == errno.EXDEV:
             raise PackageError(
                 f"{staged} is not on the library's file system, so it can't be renamed into "
                 f"{target}: the work root must be on the library's share") from e
         raise
+    storage.flush_names(target.parent, staged.parent)
     log.info("packager.library.placed", dir=str(target))
     return True
 
@@ -640,7 +788,8 @@ def package_version(
                               language_whitelist=language_whitelist,
                               keep_original_if_single=keep_original_if_single, gone=gone,
                               outside=outside)
-    except Exception:
+    except Exception as e:
+        note_room(e)
         remove_staging(staging)
         raise
 
@@ -922,6 +1071,7 @@ def _write_the_source(
         mine = (staged / records.SOURCE_RECORD).read_bytes(), (staged / SUMS).read_bytes()
         os.replace(staged / records.SOURCE_RECORD, sdir / records.SOURCE_RECORD)
         os.replace(staged / SUMS, sdir / SUMS)
+        storage.flush_names(sdir)
         if _as_it_is(sdir) != mine or _source_fault(sdir) is not None:
             _mend(sdir, staged, mine)
             raise _Moved(f"sources/{sid} changed while it was completed")
@@ -1128,6 +1278,7 @@ def _again_while_moved(item: ClaimedItem, staging: Path, attempt: Callable[[], P
         except _Moved as e:
             log.warning("packager.library.source_moved", item_id=item.id, attempt=n,
                         error=str(e))
+            storage.ensure()
             shutil.rmtree(staging / "source", ignore_errors=True)
     return attempt()
 
@@ -1142,15 +1293,20 @@ def _into_the_record(
     that renamed into versions/<versionId>/. False when a version folder is
     there already: the original is back where it came from, and the caller
     says what is there. A title `gone` meanwhile gets nothing in the record
-    (TitleGone)."""
+    (TitleGone). On a storage of several the staged version is on the disk
+    before the original moves, which may take long: until then the original is
+    where the catalog knows it."""
     if gone():
         raise TitleGone(item.id)
     _source_into_the_record(item, lib, staging, source)
     if os.path.lexists(lib.build.version_dir):    # another run's: it may hold the original
         return False
     vstage = staging / "version"
+    storage.flush(vstage)
     if lib.build.original_name is not None:
-        move_original_in(Path(item.path), vstage / lib.build.original_name, staging)
+        original = Path(item.path)
+        move_original_in(original, vstage / lib.build.original_name, staging)
+        storage.flush_names(vstage, original.parent)
     if place(vstage, Path(lib.build.version_dir)):
         return True
     if not restore_original(staging):
@@ -1188,7 +1344,10 @@ def _add_package(
     the version is no part of a package (_package_parts). A run that fails
     before its renames removes its staging folder; one whose renames failed
     moves back what they moved, and one that can't keeps it, for the next
-    run to complete."""
+    run to complete. On a storage of several nothing is moved back: a rename
+    back that landed late would take a part out of the finished package. And
+    a package whole in staging, whose first rename may still land, is
+    completed and not built again (_begun)."""
     vid, sid = lib.build.version_id, lib.source.source_id
     vdir, sdir = Path(lib.build.version_dir), Path(lib.source.record_dir)
     staging = Path(lib.build.staging_dir)
@@ -1196,7 +1355,7 @@ def _add_package(
     parts = _package_parts(vdir)
     if COMPLETE in parts:
         return _version_there(item, _for_a_finished_version(item, lib))
-    if parts:
+    if parts or _begun(staging, version):
         return _complete_add(item, lib, _for_a_finished_version(item, lib), version, parts, gone)
     files = look()
     original = Path(item.path)
@@ -1237,7 +1396,8 @@ def _add_package(
         _done_over_a_whole_record(vid, sdir)
         note_missing(staging, built.missing, built.lacks)
         _add_into(vstage, vdir, version, _package_parts(vstage))
-    except Exception:
+    except Exception as error:
+        note_room(error)
         try:
             left = _package_parts(vdir)
         except OSError as e:          # not known to be empty: the rest stays
@@ -1252,6 +1412,23 @@ def _add_package(
              package_id=package_id, files=package["checksums"]["files"],
              bytes=package["checksums"]["bytes"])
     return Placed(vdir, body, package, _handover(files, package, copies, sid), stereo=built.stereo)
+
+
+def _begun(staging: Path, version: bytes) -> bool:
+    """Whether a killed add on a storage of several had built its package,
+    for the version.json that is there, and may have sent the first of its
+    renames: whatever lands late, the next run carries out the same ones."""
+    if storage.current is None:
+        return False
+    vstage = staging / "version"
+    try:
+        run = json.loads((staging / SENTINEL).read_bytes())
+        # What the package lacks is noted once it is whole, before any rename.
+        return run.get("mode") == ADD and "missing" in run \
+            and (vstage / VERSION_RECORD).read_bytes() == version \
+            and set(CHAIN) <= set(os.listdir(vstage))
+    except (FileNotFoundError, NotADirectoryError, ValueError, AttributeError):
+        return False
 
 
 def _holding_its_original(item: ClaimedItem, lib: ItemLibrary) -> bytes:
@@ -1319,8 +1496,13 @@ def _attached_only(subs: Path) -> bool:
 
 def _beside(staged: Path, subs: Path) -> list[str]:
     """What of the staged folder's entries the folder subs holds by the
-    same name already: none, when they can go in beside what it holds."""
-    return sorted(n for n in os.listdir(staged) if os.path.lexists(subs / n))
+    same name already: none, when they can go in beside what it holds. One
+    that has left the staged folder meanwhile has just been moved there."""
+    return sorted(n for n in os.listdir(staged) if _both(staged / n, subs / n))
+
+
+def _both(staged: Path, there: Path) -> bool:
+    return os.path.lexists(there) and os.path.lexists(staged)
 
 
 def _add_into(vstage: Path, vdir: Path, version: bytes, names: list[str]) -> None:
@@ -1332,7 +1514,8 @@ def _add_into(vstage: Path, vdir: Path, version: bytes, names: list[str]) -> Non
     an add that died between them) the staged subtitles go one by one,
     beside what it holds and never over a file of the same name, and the
     staged subs/ goes once empty. A step that fails moves back what this
-    moved, logging what it can't."""
+    moved, logging what it can't; on a storage of several it stays, and the
+    next run completes it."""
     moved: list[tuple[Path, Path]] = []
     try:
         if (vdir / VERSION_RECORD).read_bytes() != version:
@@ -1341,27 +1524,28 @@ def _add_into(vstage: Path, vdir: Path, version: bytes, names: list[str]) -> Non
         storage.flush(vstage)
         for name in names:
             src, dst = vstage / name, vdir / name
-            if name == SUBS and dst.is_dir() and not dst.is_symlink():
+            if name == SUBS and _both(src, dst) and dst.is_dir() and not dst.is_symlink():
                 there = _beside(src, dst)
                 if there:
                     raise PackageError(f"versions/{vdir.name}/{SUBS}/{there[0]} is there already: "
                                        f"a version folder is never written over")
                 for entry in sorted(os.listdir(src)):
-                    os.rename(src / entry, dst / entry)
+                    _rename(src / entry, dst / entry)
                     moved.append((src / entry, dst / entry))
                 src.rmdir()
                 continue
-            if os.path.lexists(dst):
+            if _both(src, dst):
                 raise PackageError(f"versions/{vdir.name}/{name} is there already: a version "
                                    f"folder is never written over")
-            os.rename(src, dst)
+            _rename(src, dst)
             moved.append((src, dst))
+        storage.flush_names(vdir, *(vdir / n for n in (SUBS,) if (vdir / n).is_dir()))
         problem = verify_chain(vdir, VERSION_RECORD)
         if problem is not None:
             raise PackageError(f"versions/{vdir.name} with its package added is not whole: "
                                f"{problem}")
     except Exception:
-        for src, dst in reversed(moved):
+        for src, dst in reversed(moved) if storage.current is None else ():
             try:
                 src.parent.mkdir(exist_ok=True)  # the staged subs/, gone once emptied
                 os.rename(dst, src)
@@ -1392,6 +1576,13 @@ def _complete_add(
         if vstage.is_dir():       # a second look finds it: the first missed it
             raise
         rest = []
+    # A rename a killed run had sent may land between the two lists: they are
+    # of one moment once the first still holds after the second.
+    while storage.current is not None and vstage.is_dir():
+        parts = _package_parts(vdir)
+        before, rest = rest, _package_parts(vstage)
+        if rest == before:
+            break
     try:
         same = (vstage / VERSION_RECORD).read_bytes() == version
     except OSError:
@@ -1841,7 +2032,8 @@ def take_in(item: ClaimedItem, *, gone: Callable[[], bool] = lambda: False) -> P
             return Placed(vdir, None, None, [], original=vdir / str(lib.build.original_name))
 
         return _again_while_moved(item, staging, record)
-    except Exception:
+    except Exception as e:
+        note_room(e)
         remove_staging(staging)
         raise
 
@@ -1933,10 +2125,12 @@ def package_extra(
         note_missing(staging, built.missing, built.lacks)
         if gone():
             raise TitleGone(extra.id)
+        storage.flush(xstage)
         if not place(xstage, xdir):
             note_missing(staging, None)       # another run's extra
             return _extra_there(extra)
-    except Exception:
+    except Exception as e:
+        note_room(e)
         remove_staging(staging)
         raise
     log.info("packager.library.extra", extra_id=extra.id, package_id=package_id,
