@@ -305,13 +305,17 @@ def test_a_storage_that_is_not_there_gets_nothing(title: Title, said: list, how:
 
 def test_one_that_is_back_is_packaged_and_one_read_is_out_at_a_time(
         title: Title, said: list) -> None:
+    # The marks' reads alone: the catalog here has threads too, one a request.
+    def reads() -> set[threading.Thread]:
+        return {t for t in threading.enumerate() if t.name == "packager-mark"}
+
     fifo = hang(title.root)
-    reads = threading.active_count()
+    before = reads()
     for _ in range(3):
         title.rig.broker.committed = 0
         title.run()
     assert said == [("pending", AWAY)] * 3
-    assert threading.active_count() <= reads + 1        # one thread waits, not three
+    assert len(reads() - before) == 1                   # one thread waits, not three
     release(fifo)
     assert storage._looks[str(title.root)].done.wait(30)   # the read that was out is over
     said.clear()
