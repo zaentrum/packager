@@ -10,6 +10,7 @@ under its name."""
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -23,6 +24,8 @@ import pytest
 from test_catalog_away import Message, Rig
 from test_interrupted import _rig
 from test_library_flow import SOURCE, VERSION, _Killed
+from test_record_never_over import _no_links
+from test_subtitle_files_away import COPY, _short, _source_is_whole
 
 from packager import library, storage
 from packager import packager as pk
@@ -493,6 +496,52 @@ def test_an_original_aside_goes_back_with_one_storage_too(
     _run_until_done(rig)
     assert _films(rig, film) == [rig.share.version_dir / "original.mkv"]
     assert rig.catalog.errors == [] and rig.catalog.steps[rig.step] == "done"
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_a_copy_put_into_a_source_record_is_never_taken_out_again(
+        links: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A removal that landed late would take the next run's copy. The one
+    that is left is the next run's, by its bytes."""
+    rig = _short("item-v2", tmp_path, monkeypatch)
+    _one_of_several(rig.share.lib, monkeypatch)
+    if not links:
+        _no_links(monkeypatch, errno.EOPNOTSUPP)
+    copy, replace, unlink = rig.share.source_dir / COPY, os.replace, os.unlink
+    failed, removed = [], []
+
+    def fails_once(src: object, dst: object, **kw: object) -> None:
+        if Path(str(dst)) == rig.share.source_dir / "source.json" and not failed:
+            failed.append(copy.read_bytes())
+            raise OSError(5, "Input/output error", str(dst))
+        replace(src, dst, **kw)
+
+    def noted(path: object, **kw: object) -> None:
+        removed.append(str(path))
+        unlink(path, **kw)
+
+    monkeypatch.setattr(os, "replace", fails_once)
+    monkeypatch.setattr(os, "unlink", noted)
+    rig.run()
+    assert failed == [rig.share.srt.read_bytes()] and copy.read_bytes() == failed[0]
+    rig.catalog.errors.clear()
+    _run_until_done(rig)
+    assert rig.catalog.errors == [] and _source_is_whole(rig.share.source_dir) == [COPY]
+    assert str(copy) not in removed
+
+
+def test_a_copy_without_a_link_comes_into_a_source_record_whole(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Never written there: a killed run would leave half of it under its name.
+    _one_of_several(tmp_path, monkeypatch)
+    _no_links(monkeypatch, errno.EOPNOTSUPP)
+    staged, there = tmp_path / "staged", tmp_path / "there"
+    staged.write_text("the copy")
+    inode = staged.stat().st_ino
+    assert library._place_new(staged, there)
+    assert there.stat().st_ino == inode and not staged.exists()
+    staged.write_text("another")
+    assert not library._place_new(staged, there) and there.read_text() == "the copy"
 
 
 @pytest.mark.parametrize("kind", ["item-v2", "takein-v2"])

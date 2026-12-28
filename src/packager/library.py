@@ -1095,7 +1095,10 @@ def _write_the_source(
             _mend(sdir, staged, mine)
             raise _Moved(f"sources/{sid} changed while it was completed")
     except Exception:            # a run that is killed takes nothing out: the next one does
-        _take_out(sdir, {name: digests[name] for name in put})
+        # On a storage of several it stays for the next run, which takes it
+        # over: a removal that landed late would take that one's.
+        if storage.current is None:
+            _take_out(sdir, {name: digests[name] for name in put})
         raise
     log.info("packager.library.source_completed", item_id=item.id,
              source_id=sid, added=list(source.added) or None)
@@ -1109,8 +1112,9 @@ _NO_LINKS = frozenset({errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSY
 def _place_new(src: Path, dst: Path) -> bool:
     """`src` at `dst`, never over a file there: a hard link, which is made
     only where nothing is; where the storage has none, a file created as a
-    new one only (O_EXCL), its bytes read back. False where something is
-    there."""
+    new one only (O_EXCL), its bytes read back. On a storage of several that
+    has no links it is renamed there, whole: what a killed run wrote half, or
+    removes late, would cost the next one's. False where something is there."""
     try:
         os.link(src, dst)
     except FileExistsError:
@@ -1119,6 +1123,11 @@ def _place_new(src: Path, dst: Path) -> bool:
         if e.errno not in _NO_LINKS:
             raise
     else:
+        return True
+    if storage.current is not None:
+        if os.path.lexists(dst):
+            return False
+        _rename(src, dst)
         return True
     data = src.read_bytes()
     try:
