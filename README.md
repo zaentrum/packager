@@ -287,12 +287,34 @@ away, never a storage that lost its files.
 | the storage away before a run | step `pending`, `waits_for=storage-away`; the next title |
 | the storage away under a run | waited for up to 2 minutes, then the run and its tools killed; step as above |
 | a killed run that has not ended | no title of its storage begun until it has |
-| no room, or a quota, for a write | what the run wrote taken away; step `pending`, `waits_for=no-room` |
+| a write without room, and the storage's own figures show less than 10 GiB or a twentieth free | what the run wrote taken away; step `pending`, `waits_for=no-room` |
+| a write without room, and the figures show room (a quota, a full temporary folder) | the step fails, as with one storage |
+| something not to be read, and the storage was away at a moment of the run, or gives it now | nothing left out: the run is tried again, 3 times at most |
+| the step done before the storage went | stays `done` |
 
 A run for such a title is a process of its own, and the storage's mark is read
-every 5 seconds meanwhile: the mark decides, not the run's pace. The mark is
+every 5 seconds meanwhile: the mark decides, not the run's pace. Under a run
+an answer counts however late it comes, and the 2 minutes from the last right
+one: a slow storage is not away. The mark is
 read again right before anything is deleted. A package is put in place after
-its files are on the disk, and stays on its title's storage. The start-up
+its files are on the disk, its original renamed in once they are, and stays on
+its title's storage.
+
+A rename a killed run had sent may be carried out at any later moment. The
+next run and the clean-up allow for it:
+
+- What a dead run built gets another name first (`version.ended`,
+  `source.ended`, `extra.ended`, in its staging folder). A late rename of it
+  into the record then finds nothing.
+- `version/` is removed by the names a run writes there, never by what a
+  listing finds. An original that comes meanwhile stops that, and goes back to
+  its arrival.
+- An add whose package is whole in staging is completed, not built again, and
+  an add that fails moves nothing back: the next run completes it.
+- A rename answered with "no such file" is done where its target is there and
+  its source is not. That holds with one storage too.
+
+The start-up
 clean-up goes through each connected storage by itself, its mark read first,
 and touches none while the first storage does not answer.
 
@@ -1451,7 +1473,8 @@ never writes it again: it builds the package in `version/` beside a copy
 of it, closes the chain over the two, then renames `hls/`, `subs/` and
 `trickplay/` into the version folder, then `checksums.sha256`,
 `package.json` and `.complete`, in that order, and checks the chain there;
-a rename that fails moves back what it moved. An add that dies between its
+a rename that fails moves back what it moved (with several storages it stays,
+for the next run to complete). An add that dies between its
 renames leaves a version folder with part of a package and no `.complete`:
 the next run of the version moves in the rest from the staging folder, which
 the startup sweep keeps for it, however old. The version folder must be
@@ -1474,7 +1497,8 @@ rename. Before the rename the run notes where the original came from
 original back there, and so do the next run of the version and the
 startup sweep for a run that died. A staging folder that still holds an
 original — one that can't be put back, as its arrival path is taken —
-is never removed: the run fails, and the folder stays for an operator. A
+is never removed: the run fails, its step names the original's path, and the
+folder stays for an operator. A
 package is `derived` when its version folder keeps the original beside it
 (an establish, an add) and `canonical` when it is the only copy (a
 repackage, an extra).
@@ -1617,7 +1641,8 @@ stays. So does one that holds the rest of a package half added
 (`packager.sweep.half_added`): it still has the `.complete` to move, and the
 version folder it names holds part of a package, or can't be listed. Once
 `.complete`, moved last, has moved, or that folder holds no part of a package
-or is gone, the entry goes as any other. Nothing goes before two looks say so.
+or is gone, the entry goes as any other; with several storages it stays while the
+version folder is there without a `.complete`. Nothing goes before two looks say so.
 One an older packager left names no version folder: it stays where its `hls/`
 has moved out of it. One whose `versionDir` is no path stays too.
 
