@@ -866,6 +866,7 @@ def test_a_staging_folder_left_behind_does_not_swallow_the_next_request(
         rig.catalog.steps["transcode"] = "not_applicable"
     with monkeypatch.context() as m:
         m.setattr(library, "_remove", lambda _path: False)
+        m.setattr(library, "_cleared", lambda _staging: False)
         rig.run()
     assert rig.catalog.steps["package"] == "done" and rig.binaries.builds == 1
     assert rig.share.staging.exists()

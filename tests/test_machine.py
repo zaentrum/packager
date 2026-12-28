@@ -909,9 +909,8 @@ def test_a_crash_in_the_deletes_leaves_no_handoff_behind(
     if handoff == "none":
         library._remove(rig.inbox)
         rig.catalog.steps["transcode"] = "not_applicable"
-    names = {"last file": rig.inbox / "renditions.json", "folder": rig.inbox,
-             "staging": rig.share.staging}
-    real_remove, real_unlink = library._remove, Path.unlink
+    names = {"last file": rig.inbox / "renditions.json", "folder": rig.inbox}
+    real_remove, real_unlink, cleared = library._remove, Path.unlink, library._cleared
 
     def remove(path: Path) -> bool:
         if path == names.get(at):
@@ -926,8 +925,14 @@ def test_a_crash_in_the_deletes_leaves_no_handoff_behind(
             raise _Killed
         real_unlink(self, missing_ok=missing_ok)
 
+    def clears(staging: Path) -> bool:
+        if at == "staging":
+            raise _Killed
+        return cleared(staging)
+
     with monkeypatch.context() as m:
         m.setattr(library, "_remove", remove)
+        m.setattr(library, "_cleared", clears)
         m.setattr(Path, "unlink", unlink)
         if handoff == "none" and at in ("first file", "last file", "folder"):
             rig.run()                                    # nothing of the kind to delete
