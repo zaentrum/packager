@@ -93,6 +93,7 @@ from .worker import (
     own_failure,
     removed_meanwhile,
     reported,
+    unless_finished,
 )
 
 log = structlog.get_logger(__name__)
@@ -484,8 +485,13 @@ def _handle_extra(
 
 def _waits(extra_id: str, client: KatalogClient, reason: str) -> None:
     """worker._waits for an extra."""
+    def unfinished() -> bool:
+        extra = client.get_extra(extra_id)
+        return extra is None or extra.state not in FINISHED_STATES
+
     log.warning("packager.extra.waits", extra_id=extra_id, waits_for=reason)
-    client.upsert_extra_step(extra_id, "pending", details=f"waits_for={reason}")
+    unless_finished(unfinished, partial(client.upsert_extra_step, extra_id, "pending",
+                                        details=f"waits_for={reason}"))
 
 
 def run_extras_worker(

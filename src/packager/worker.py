@@ -1251,8 +1251,28 @@ def _waits(item_id: str, client: KatalogClient, step: str, reason: str) -> None:
     """A step that waits for its title's storage: pending, with what for, and
     no failure. The catalog sends it again. Raises Unrecorded until it has
     taken that."""
+    def unfinished() -> bool:
+        return client.get_steps(item_id).get(step) not in FINISHED_STATUSES
+
     log.warning("packager.item.waits", item_id=item_id, step=step, waits_for=reason)
-    client.upsert_step(item_id, "pending", details=f"waits_for={reason}", step=step)
+    unless_finished(unfinished, partial(client.upsert_step, item_id, "pending",
+                                        details=f"waits_for={reason}", step=step))
+
+
+def unless_finished(unfinished: Callable[[], bool], record: Callable[[], object]) -> None:
+    """Record that a step waits, but not over one that is done: a run ended
+    for its storage may have said so already, and then only left something
+    behind. Where the catalog can't say, that alone is done again
+    (Unrecorded), the question first."""
+    try:
+        if not unfinished():
+            return
+    except Refused:                   # no such step: nothing is written over
+        pass
+    except Unavailable as e:
+        raise Unrecorded(e.reason, partial(unless_finished, unfinished, record), failure=False,
+                         limited=e.limited) from e
+    record()
 
 
 def run_worker(
