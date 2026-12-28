@@ -171,17 +171,16 @@ def open_staging(staging_dir: Path, run: dict[str, Any] | None = None) -> None:
     (releasable). `run` is what the run works from, which its sentinel keeps
     (run_of). Raises PackageError, removing nothing, when it holds one
     that can't be put back."""
-    if os.path.lexists(staging_dir):
-        if not _emptied(staging_dir):
+    with _staging_held(staging_dir.parent):
+        if os.path.lexists(staging_dir) and not _removed(staging_dir):
             raise PackageError(kept(staging_dir))
-        _rmtree(staging_dir)
-    work_root = staging_dir.parents[1]      # <workRoot>/staging/<version or extra>
-    make_folder(work_root)                  # a new volume has none yet
-    make_below(work_root, staging_dir)
-    (staging_dir / SENTINEL).write_bytes(rec.json_bytes({
-        "startedAt": utc_now(), "pid": os.getpid(), "host": socket.gethostname(),
-        **(run or {}),
-    }))
+        work_root = staging_dir.parents[1]      # <workRoot>/staging/<version or extra>
+        make_folder(work_root)                  # a new volume has none yet
+        make_below(work_root, staging_dir)
+        (staging_dir / SENTINEL).write_bytes(rec.json_bytes({
+            "startedAt": utc_now(), "pid": os.getpid(), "host": socket.gethostname(),
+            **(run or {}),
+        }))
 
 
 def _run(lib: ItemLibrary, handoff: str | None) -> dict[str, Any]:
@@ -307,18 +306,80 @@ def packaged_handoff(staging_dir: str, handoff: str | None) -> str | None:
 def remove_staging(staging_dir: Path) -> None:
     """Best effort: the startup sweep takes what this leaves. An original
     a run renamed into it goes back first; a folder that still holds one
-    stays (_emptied)."""
+    stays (_removed)."""
     try:
-        if not os.path.lexists(staging_dir) or not _emptied(staging_dir) \
-                or _remove(staging_dir):
+        if not os.path.lexists(staging_dir) or _removed(staging_dir):
             return
     except OSError as e:
         log.warning("packager.remove_failed", path=str(staging_dir), error=str(e)[:200])
     log.warning("packager.staging.cleanup_failed", dir=str(staging_dir))
 
 
+@contextmanager
+def _staging_held(root: Path) -> Iterator[bool]:
+    """The staging folders under `root` to one at a time: to a run while it
+    puts back what an earlier one left and makes its own folder, and to the
+    sweep, folder by folder, which leaves a run's own as too young. By a lock
+    on `root` itself, so there is no file more; a share keeps one on a folder
+    within this machine, where the two are. False where another keeps it."""
+    if not root.is_dir():                   # a new volume: nothing to hold
+        yield True
+        return
+    with _flocked(root, os.O_RDONLY) as held:
+        yield held
+
+
+def _removed(staging_dir: Path, cutoff: float | None = None) -> bool:
+    """Remove a staging folder, one's own or held (_staging_held), once
+    nothing of worth is in it (_emptied). False where an original stays in it, or where a run
+    has begun in it since `cutoff`: one of another machine, which holds
+    nothing here."""
+    for _ in range(_LOOKS):
+        if not _emptied(staging_dir) or (cutoff is not None and _begun_since(staging_dir, cutoff)):
+            return False
+        if _cleared(staging_dir):
+            return True
+    return False
+
+
+def _begun_since(staging_dir: Path, cutoff: float) -> bool:
+    try:
+        return (staging_dir / SENTINEL).stat().st_mtime >= cutoff
+    except FileNotFoundError:               # the folder's own time is of its clean-up
+        return False
+
+
+def _cleared(staging_dir: Path) -> bool:
+    """Remove a staging folder _emptied has been through, and what comes into
+    it meanwhile. False where a version folder or the note of an original is
+    in it again: neither is ever removed by a listing."""
+    for left in reversed(range(_LOOKS)):
+        try:
+            names = set(os.listdir(staging_dir))
+        except FileNotFoundError:
+            return True
+        if names & {ORIGINAL_NOTE, *(folder.name for folder in _version_folders(staging_dir))}:
+            return False
+        storage.ensure()
+        for path in (staging_dir / name for name in sorted(names)):
+            if path.is_dir() and not path.is_symlink():
+                _rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+        try:
+            os.rmdir(staging_dir)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            if not left or e.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
+            continue
+        return True
+    return False
+
+
 def _emptied(staging_dir: Path) -> bool:
-    """Whether a staging folder may now be removed as a whole: any original
+    """Whether the rest of a staging folder may now be removed: any original
     in it is back where it came from (releasable), and the version folder it
     was built in is gone, by the names a run writes there and never by what a
     listing finds (_remove_version). A step of a run that was killed may land
@@ -358,9 +419,9 @@ def _version_folders(staging_dir: Path) -> tuple[Path, Path]:
 
 
 def _remove_version(folder: Path) -> bool:
-    """Remove a staged version folder by the names a run writes in it. False
-    where it then still holds something: an original, renamed into it only
-    now."""
+    """Remove a staged version folder by the names a run writes in it, and
+    those a NAS or a desktop gives its own (rec.OS_ARTEFACTS). False where it
+    then still holds something: an original, renamed into it only now."""
     if folder.is_symlink() or not folder.is_dir():
         return True
     storage.ensure()
@@ -369,6 +430,9 @@ def _remove_version(folder: Path) -> bool:
     for name in rec.PACKAGE_DIRS:
         if os.path.lexists(folder / name):
             _rmtree(folder / name)
+    with suppress(FileNotFoundError):
+        for name in filter(rec.OS_ARTEFACTS.match, os.listdir(folder)):
+            _remove(folder / name)
     try:
         os.rmdir(folder)
     except FileNotFoundError:
@@ -387,32 +451,41 @@ def sweep_staging(work_root: Path, stale_after_seconds: float = STALE_STAGING_SE
     the original such a run renamed into it is back where it came from;
     one that still holds an original stays (releasable), and so does one
     that holds the rest of a package half added (half_added). A younger one
-    may be another replica's, at work. Walks that folder only; of the library
-    it lists only the version folder such an add names. Returns how many
-    entries went."""
+    may be another replica's, at work. Each is looked at and removed while no
+    run of this machine takes up a folder (_staging_held). Walks that folder
+    only; of the library it lists only the version folder such an add names.
+    Returns how many entries went."""
     t0 = time.monotonic()
     cutoff = time.time() - stale_after_seconds
     entries = _subdirs(work_root / "staging")
     removed = 0
     for entry in entries:
-        if not (_started_before(entry, cutoff) and releasable(entry)):
+        if not _started_before(entry, cutoff):
             continue
-        # Two looks must both find nothing to keep before anything goes: one
-        # may be of a share that was away for it.
-        if half_added(entry) or half_added(entry):
-            log.warning("packager.sweep.half_added", dir=str(entry))
-            continue
-        try:
-            gone = _emptied(entry) and _remove(entry)
-        except OSError as e:
-            log.warning("packager.remove_failed", path=str(entry), error=str(e)[:200])
-            gone = False
-        if gone:
-            log.info("packager.sweep.dead_staging", dir=str(entry))
-            removed += 1
+        with _staging_held(entry.parent) as held:
+            if held and _swept(entry, cutoff):
+                log.info("packager.sweep.dead_staging", dir=str(entry))
+                removed += 1
     log.info("packager.sweep.staging_done", entries=len(entries), removed=removed,
              elapsed_s=round(time.monotonic() - t0, 1))
     return removed
+
+
+def _swept(entry: Path, cutoff: float) -> bool:
+    """Remove one entry (sweep_staging), whose run is asked for again: it may
+    be another by now."""
+    if not (_started_before(entry, cutoff) and releasable(entry)):
+        return False
+    # Two looks must both find nothing to keep before anything goes: one may
+    # be of a share that was away for it.
+    if half_added(entry) or half_added(entry):
+        log.warning("packager.sweep.half_added", dir=str(entry))
+        return False
+    try:
+        return _removed(entry, cutoff)
+    except OSError as e:
+        log.warning("packager.remove_failed", path=str(entry), error=str(e)[:200])
+        return False
 
 
 def half_added(staging_dir: Path) -> bool:
@@ -454,7 +527,7 @@ def releasable(staging_dir: Path) -> bool:
     still there — it can't be put back, or it is there without the run's
     note, a file of version/ that is no record — keeps the folder as it
     is, for an operator. Logged."""
-    if not restore_original(staging_dir):
+    if not _original_back(staging_dir):
         return False
     try:
         strays = [str(p) for p in _strays(staging_dir)]
@@ -467,12 +540,14 @@ def releasable(staging_dir: Path) -> bool:
 
 
 def _strays(staging_dir: Path) -> list[Path]:
-    """What a staged version folder holds that no run built: an original."""
+    """What a staged version folder holds that no run built, nor the NAS
+    (rec.OS_ARTEFACTS): an original."""
     found: list[Path] = []
     for folder in _version_folders(staging_dir):
         with suppress(FileNotFoundError, NotADirectoryError), os.scandir(folder) as it:
             found += sorted(
-                Path(e.path) for e in it if e.name not in _RECORDS
+                Path(e.path) for e in it
+                if e.name not in _RECORDS and not rec.OS_ARTEFACTS.match(e.name)
                 and not (e.name in rec.PACKAGE_DIRS and e.is_dir(follow_symlinks=False)))
     return found
 
@@ -566,6 +641,14 @@ def restore_original(staging_dir: Path) -> bool:
     packager that knows no such folder (an older one, after a rollback) takes
     such a note for one it can't read, and touches nothing. This one looks
     in both, with one storage too: it may have been one of several."""
+    if not os.path.lexists(staging_dir / ORIGINAL_NOTE):
+        return True
+    with _staging_held(staging_dir.parent):
+        return _original_back(staging_dir)
+
+
+def _original_back(staging_dir: Path) -> bool:
+    """restore_original, the staging folders held (_staging_held)."""
     note = staging_dir / ORIGINAL_NOTE
     if not os.path.lexists(note):
         return True
@@ -1010,7 +1093,7 @@ _lock_refused: list[int | None] = []
 _LOCK_SECONDS = 120.0
 
 
-def _waits(_sdir: Path) -> None:
+def _waits(_locked: Path) -> None:
     time.sleep(1)
 
 
@@ -1022,11 +1105,20 @@ def _locked(sdir: Path, staging_root: Path) -> Iterator[None]:
     title's record: that holds only what the library's checker knows. A help
     and no more, since a share may ignore it: whatever refuses it, and a run
     that another keeps waiting for _LOCK_SECONDS, is gone on without."""
-    path = staging_root / f".source-{sdir.name}.lock"
+    with _flocked(staging_root / f".source-{sdir.name}.lock", os.O_RDWR | os.O_CREAT):
+        yield
+
+
+@contextmanager
+def _flocked(path: Path, flags: int) -> Iterator[bool]:
+    """A lock on `path`, waited for _LOCK_SECONDS; False where another still
+    keeps it then. Where a lock is refused there is none, and that is no
+    False."""
     held: int | None = None
+    ours = True
     try:
         try:
-            held = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+            held = os.open(path, flags, 0o666)
             deadline = time.monotonic() + _LOCK_SECONDS
             while True:
                 try:
@@ -1036,13 +1128,14 @@ def _locked(sdir: Path, staging_root: Path) -> Iterator[None]:
                     if time.monotonic() >= deadline:
                         log.warning("packager.library.lock_kept", path=str(path),
                                     seconds=_LOCK_SECONDS)
+                        ours = False
                         break
-                    _waits(sdir)
+                    _waits(path)
         except OSError as e:
             if e.errno not in _lock_refused:
                 _lock_refused.append(e.errno)
                 log.warning("packager.library.no_lock", path=str(path), why=e.strerror)
-        yield
+        yield ours
     finally:
         if held is not None:
             with suppress(OSError):

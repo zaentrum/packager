@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import builtins
 import errno
+import fcntl
 import io
 import json
 import os
@@ -720,6 +721,11 @@ def test_the_start_and_a_run_remove_the_same_old_staging_folder_at_once(
     os.utime(stage / pk.SENTINEL, (0, 0))
     unlink, met = os.unlink, []
 
+    def flock(*_args) -> None:            # or the sweep would wait for the run
+        raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP))
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+
     def sweeps() -> None:
         pk.sweep_leftovers(0, stale_after_seconds=600)
         library.sweep_staging(rig.share.work, stale_after_seconds=600)
@@ -727,7 +733,7 @@ def test_the_start_and_a_run_remove_the_same_old_staging_folder_at_once(
     def at_once(path, *args, **kwargs):
         # The run is about to remove the sentinel: by it the sweep still sees
         # an old folder, and removes all of it under the run's hands.
-        if path == pk.SENTINEL and not met \
+        if Path(path).name == pk.SENTINEL and not met \
                 and threading.current_thread() is threading.main_thread():
             met.append(path)
             start = threading.Thread(target=sweeps)
