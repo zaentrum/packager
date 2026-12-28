@@ -59,6 +59,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
 import httpx
@@ -271,8 +272,6 @@ class ExtraLibrary:
     original: dict[str, Any] | None = None
     # As an item's.
     storage: storages.Storage | None = None
-    # extraDir as the record names it, as LibraryBuild.version_name.
-    extra_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -542,6 +541,9 @@ class ClaimedItem:
     fault: names.NameFault | None = None
     opened: tuple[str, ...] = ()
     mode: str | None = None
+    # Whether the record held names: its hand-over then asks how the catalog
+    # spells a place now (_spelled).
+    named: bool = False
 
     @property
     def storage(self) -> storages.Storage | None:
@@ -594,13 +596,43 @@ class ClaimedItem:
             fault=fault,
             opened=record.opened if record is not None else (),
             mode=build.get("mode") if isinstance(build, dict) else None,
+            named=record is not None and record.named,
         )
 
 
 def _name(value: str) -> str | None:
-    """A place as the record names it, to report it back in: None for a full
-    path, which goes back as this container has it, as before."""
+    """A place as the record names it, which a run's sentinel keeps beside the
+    path: None for a full path."""
     return None if value.startswith("/") else value
+
+
+def spelling(title: ClaimedItem | ClaimedExtra) -> dict[str, str]:
+    """What the v2 hand-over of a title whose record held names takes beside its
+    payload (packaging_complete_v2); nothing for one that held full paths."""
+    if not title.named or title.library is None:
+        return {}
+    return {"item_dir": title.library.item_dir}
+
+
+def _under(payload: dict[str, Any], item_dir: str, theirs: str) -> dict[str, Any]:
+    """A hand-over's places (versionDir, extraDir, original.path), which lie under
+    its title's folder `item_dir`, under `theirs`, that folder as the catalog
+    spells it."""
+    def turned(path: str) -> str:
+        return theirs + path[len(item_dir):] if path.startswith(item_dir + "/") else path
+
+    out = dict(payload)
+    for key in ("versionDir", "extraDir"):
+        if key in out:
+            out[key] = turned(out[key])
+    if "original" in out:
+        out["original"] = {**out["original"], "path": turned(out["original"]["path"])}
+    return out
+
+
+def _named_of(body: Any, headers: Mapping[str, str]) -> bool:
+    """Whether an answer says the catalog speaks names."""
+    return mounts.read(body, headers, ()).named
 
 
 def _refuses(code: int) -> bool:
@@ -690,6 +722,7 @@ class ClaimedExtra:
     # As an item's.
     fault: names.NameFault | None = None
     opened: tuple[str, ...] = ()
+    named: bool = False
 
     @property
     def storage(self) -> storages.Storage | None:
@@ -700,7 +733,6 @@ class ClaimedExtra:
                   record: mounts.Record | None = None) -> ClaimedExtra:
         """The record of `extra_id`, the id the request named: it names
         the extra's inbox and package folders. `record` as an item's."""
-        sent = body.get("library")
         if record is not None:
             body = record.body
         fault = record.fault if record is not None else None
@@ -710,8 +742,6 @@ class ClaimedExtra:
                 library = parse_extra_library(body["library"], extra_id)
             except LibraryRecordError as e:
                 library_error = str(e)
-        if library is not None and record is not None and record.named:
-            library = replace(library, extra_name=_name(sent["extraDir"]))
         return cls(
             id=extra_id,
             parent_id=str(body.get("parentId") or ""),
@@ -726,6 +756,7 @@ class ClaimedExtra:
             library_error=library_error,
             fault=fault,
             opened=record.opened if record is not None else (),
+            named=record is not None and record.named,
         )
 
 
@@ -981,24 +1012,71 @@ class KatalogClient:
         return self._hand_over(f"/api/items/{item_id}/packaging-complete", manifest,
                                item_id=item_id)
 
-    def packaging_complete_v2(self, item_id: str, payload: dict[str, Any]) -> Handover:
+    def packaging_complete_v2(self, item_id: str, payload: dict[str, Any], *,
+                              item_dir: str | None = None) -> Handover:
         """Hand the catalog a version the packager put in the library tree
         (contract section 2.5): the step is done only when this is taken,
         a 2xx. A 409 (a stale version: a re-encode started meanwhile) and a
         422 (a broken chain) are refusals. A version taken already gets the
-        same answer again."""
+        same answer again. item_dir: of a record that held names, its title's
+        folder here (_spelled)."""
+        spell = None if item_dir is None else partial(
+            self._spelled, f"/api/analyze/items/{item_id}", item_dir, payload)
         return self._hand_over(f"/api/items/{item_id}/packaging-complete", payload,
-                               item_id=item_id)
+                               spell=spell, item_id=item_id)
 
-    def _hand_over(self, path: str, payload: dict[str, Any], **ids: str) -> Handover:
+    def _spelled(self, record: str, item_dir: str,
+                 payload: dict[str, Any]) -> dict[str, Any] | None:
+        """`payload`, whose places lie under its title's folder `item_dir` here,
+        with them as the catalog spells them now. Whether it takes names is asked
+        of its settings, a question of no title and with no effect, whose answer
+        has the header every answer has. A title's record asks more: with several
+        storages the catalog then looks for the room of the title's running
+        step, which a package that is made needs no longer, and holds the step
+        where there is none. So the record is read only where the header is
+        missing, a catalog rolled back during the run, for its own spelling of
+        the folder. None when it knows the title no longer. Raises as _read."""
+        if self._read("/api/settings", _named_of, headed=True):
+            return _under(payload, item_dir, mounts.table().name(item_dir))
+
+        def parse(body: Any, headers: Mapping[str, str]) -> tuple[bool, Any]:
+            named = mounts.read(body, headers, ()).named
+            lib = body.get("library")
+            return named, lib.get("itemDir") if isinstance(lib, dict) else None
+
+        got = self._read(record, parse, headed=True)
+        if got is None:
+            return None
+        named, theirs = got
+        if not isinstance(theirs, str) or theirs.startswith("/") == named:
+            # A record with no folder of this form: this container's own, in the
+            # answer's form.
+            theirs = mounts.table().name(item_dir) if named else item_dir
+        return _under(payload, item_dir, theirs)
+
+    def _hand_over(self, path: str, payload: dict[str, Any], *,
+                   spell: Callable[[], dict[str, Any] | None] | None = None,
+                   **ids: str) -> Handover:
         """POST a package to the catalog: its Handover, taken or refused for
         good (a 4xx outside AWAY_STATUSES). Raises Unrecorded when it says
-        neither."""
+        neither. `spell`: what is sent instead of `payload`, asked for each
+        time it is sent; the message waits while it can't be had."""
         def again() -> Handover:
-            return self._hand_over(path, payload, **ids)
+            return self._hand_over(path, payload, spell=spell, **ids)
 
+        sent: dict[str, Any] | None = payload
+        if spell is not None:
+            try:
+                sent = spell()
+            except (Unavailable, Refused, storages.Waits) as e:
+                reason = str(getattr(e, "reason", e))
+                log.warning("packaging_complete.form_unknown", **ids, reason=reason)
+                raise Unrecorded(reason, again, failure=False,
+                                 limited=getattr(e, "limited", False)) from e
+            if sent is None:
+                return Handover(False, 404, {}, "the catalog knows the title no longer")
         try:
-            resp = self._request("POST", path, json=payload, timeout=self._package_timeout)
+            resp = self._request("POST", path, json=sent, timeout=self._package_timeout)
         except NO_ANSWER as e:
             log.warning("packaging_complete.exception", **ids, error=str(e)[:200])
             raise Unrecorded(_reason(e), again, failure=False,
@@ -1054,11 +1132,15 @@ class KatalogClient:
         return self._hand_over(f"/api/extras/{extra_id}/packaging-complete", manifest,
                                extra_id=extra_id)
 
-    def extra_packaging_complete_v2(self, extra_id: str, payload: dict[str, Any]) -> Handover:
+    def extra_packaging_complete_v2(self, extra_id: str, payload: dict[str, Any], *,
+                                    item_dir: str | None = None) -> Handover:
         """Hand the catalog an extra the packager put in its title's
-        extras/<extraId>/ (contract section 2.6). Taken only with a 2xx."""
+        extras/<extraId>/ (contract section 2.6). Taken only with a 2xx.
+        item_dir as packaging_complete_v2's."""
+        spell = None if item_dir is None else partial(
+            self._spelled, f"/api/analyze/extras/{extra_id}", item_dir, payload)
         return self._hand_over(f"/api/extras/{extra_id}/packaging-complete", payload,
-                               extra_id=extra_id)
+                               spell=spell, extra_id=extra_id)
 
     def put_rules(self, worker: str, payload: dict[str, Any]) -> httpx.Response:
         """Report the rules `worker` runs with (rules.py), and answer the

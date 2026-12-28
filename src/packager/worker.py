@@ -94,6 +94,7 @@ from .events import (
     rewind,
 )
 from .katalog import (
+    ADD,
     TAKEIN,
     ClaimedItem,
     Handover,
@@ -101,6 +102,7 @@ from .katalog import (
     Refused,
     Unavailable,
     Unrecorded,
+    spelling,
 )
 from .machine import NotReady, check, checked, out_of_memory
 from .packager import PACKAGES_ROOT, PackageOptions, StereoLoudness, package_item, probe_source
@@ -606,7 +608,10 @@ def _unplaced(item: ClaimedItem, client: KatalogClient, step: str) -> bool:
     fault = item.fault or mounts.check(item.opened)
     if fault is None:
         return False
-    if (item.mode == TAKEIN) != (step == TAKEIN_STEP):
+    # A take-in the catalog recorded before its step was told reads "add" by now: it
+    # is the take-in's still, and says that it waits.
+    other = item.mode not in (TAKEIN, ADD) if step == TAKEIN_STEP else item.mode == TAKEIN
+    if other:
         # Another job's record: the catalog sends the job its record names.
         log.warning("packager.item.record_of_another_job", item_id=item.id, step=step,
                     mode=item.mode)
@@ -1009,8 +1014,9 @@ def _process_library(
                     version_id=lib.build.version_id)
     # Until the catalog takes it, the version is in the record and nothing
     # plays it. One it refuses stays as it is; a retry reports it again.
-    _item_result(item.id, client, lambda: client.packaging_complete_v2(item.id, payload), details,
-                 package_the_newer if older else finish, handoffs=handoffs, leave_step=older)()
+    _item_result(item.id, client, lambda: client.packaging_complete_v2(
+        item.id, payload, **spelling(item)), details,
+        package_the_newer if older else finish, handoffs=handoffs, leave_step=older)()
 
 
 def _finish_recorded(
@@ -1132,7 +1138,8 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
                  version_id=lib.build.version_id, original=str(placed.original),
                  reported_again=placed.reported_again or None)
 
-    _item_result(item.id, client, lambda: client.packaging_complete_v2(item.id, payload),
+    _item_result(item.id, client, lambda: client.packaging_complete_v2(
+        item.id, payload, **spelling(item)),
                  f"original={name} dur_s={seconds}" + _lacks_details(lacks), finish,
                  step=TAKEIN_STEP)()
 

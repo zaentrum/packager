@@ -18,7 +18,7 @@ import httpx
 import pytest
 import structlog
 from test_catalog_away import TOPIC, Rig
-from test_library_flow import EXTRA, ITEM, VERSION, Binaries, Share
+from test_library_flow import EXTRA, ITEM, NEXT_VERSION, VERSION, Binaries, Share
 from test_one_storage_golden import (
     ASSET,
     GOLDEN,
@@ -30,7 +30,16 @@ from test_one_storage_golden import (
 
 from packager import apart, extras, library, main, mounts, names, storage, worker
 from packager import packager as pk
-from packager.katalog import ITEM_OPENED, ITEM_PLACES, ClaimedItem, KatalogClient
+from packager.katalog import (
+    EXTRA_OPENED,
+    EXTRA_PLACES,
+    ITEM_OPENED,
+    ITEM_PLACES,
+    ClaimedExtra,
+    ClaimedItem,
+    KatalogClient,
+    Unrecorded,
+)
 
 HEADER = {"Zaentrum-File-Names": "1"}
 PLATFORM = "6b1f0f9e-platform"
@@ -137,9 +146,14 @@ def _comparable(entries: list) -> list:
 
 def _by_names(entries: list) -> list:
     """What the golden file holds, with the names a catalog that answers with names hears
-    and the log writes; renames and removals are of the same files."""
+    and the log writes; renames and removals are of the same files. A version or an extra
+    in the library is handed over once the catalog's settings have said that it still
+    takes names."""
     out = []
     for entry in entries:
+        if entry[0] == "request" and entry[2].endswith("/packaging-complete") \
+                and entry[3].get("layout") == "v2":
+            out.append(["request", "GET", "/api/settings", None])
         if entry[0] in ("request", "log"):
             text = json.dumps(entry).replace("{tmp}/katalog/", "media:/")
             entry = json.loads(text.replace("{tmp}/katalog", "media:/"))
@@ -471,3 +485,341 @@ def test_of_two_storages_that_hold_a_path_the_named_one_is_opened(
     assert done["versionDir"] == f"fast:/{version}"
     assert done["original"] == {"path": f"fast:/{version}/original.mkv", "name": "original.mkv"}
     assert str(tmp_path) not in json.dumps(server.heard)
+
+
+# ------------------------------------------- the catalog rolled back during a run
+
+CATALOG = "/srv/catalog"        # where the catalog itself has the library
+
+
+class RolledBack(NamedWorld):
+    """Answers with names until `back` is set; from then on as the release before names:
+    no header, full paths at the catalog's own place, and a version or an extra is taken
+    only where its folder is one of those."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__(tmp_path, monkeypatch)
+        self.back = False
+        self.fails: list[tuple[str, int]] = []      # (end of a path, status) to answer first
+        self.posted: list[dict] = []
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/token":
+            return super()._answer(request)
+        post = request.url.path.endswith("/packaging-complete")
+        if post:
+            self.posted.append(json.loads(request.content))
+        if self.fails and request.url.path.endswith(self.fails[0][0]):
+            return httpx.Response(self.fails.pop(0)[1], json={"error": "not now"})
+        if not self.back:
+            return super()._answer(request)
+        answer = World._answer(self, request)
+        if post:
+            folder = self.posted[-1].get("versionDir") or self.posted[-1].get("extraDir")
+            if not folder.startswith(f"{CATALOG}/movies/"):
+                return httpx.Response(409, json={"error": f"versionDir is {folder}"})
+        return httpx.Response(answer.status_code, content=answer.content.replace(
+            str(self.share.lib).encode(), CATALOG.encode()),
+            headers={"content-type": "application/json"})
+
+
+def _rolls_back(monkeypatch: pytest.MonkeyPatch, w: World, payload: str,
+                what: str = "back") -> None:
+    """Once the run has built, before it hands over: the catalog is rolled back (`what`:
+    or whatever else its world turns to then)."""
+    built = getattr(library, payload)
+
+    def then(*args: Any, **kwargs: Any) -> Any:
+        setattr(w, what, True)
+        return built(*args, **kwargs)
+
+    monkeypatch.setattr(library, payload, then)
+
+
+@pytest.mark.parametrize("takein", [False, True], ids=["package", "takein"])
+def test_a_catalog_rolled_back_during_a_run_takes_the_version(
+    takein: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, RolledBack)
+    w.record = _item(w, "takein" if takein else "establish")
+    w.steps = {"takein" if takein else "package": "pending"}
+    _rolls_back(monkeypatch, w, "version_payload")
+    _job(w, takein=takein)
+    [sent] = w.posted
+    folder = f"{CATALOG}/{w.share.version_dir.relative_to(w.share.lib)}"
+    assert sent["versionDir"] == folder
+    assert sent["original"]["path"] == f"{folder}/original.mkv"
+    assert _writes(w)[-1][2]["status"] == "done"
+
+
+def test_a_catalog_rolled_back_during_an_extra_takes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, RolledBack)
+    _rolls_back(monkeypatch, w, "extra_payload")
+    scenario = next(s for s in SCENARIOS if s.__name__ == "extra")
+    scenario(w, monkeypatch)
+    [sent] = w.posted
+    assert sent["extraDir"] == f"{CATALOG}/{w.share.item_dir.relative_to(w.share.lib)}" \
+        f"/extras/{EXTRA}"
+    assert _writes(w)[-1][2]["status"] == "done"
+
+
+def _handover(w: RolledBack) -> tuple[str, dict]:
+    item_dir = str(w.share.item_dir)
+    folder = f"{item_dir}/versions/{VERSION}"
+    return item_dir, {"layout": "v2", "versionDir": folder,
+                      "original": {"path": f"{folder}/original.mkv", "name": "original.mkv"}}
+
+
+def test_a_hand_over_sent_again_asks_again_how_the_catalog_spells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, RolledBack)
+    w.record = _item(w, "establish")
+    item_dir, payload = _handover(w)
+    w.fails = [("/packaging-complete", 503)]
+    with pytest.raises(Unrecorded) as held:
+        w.client.packaging_complete_v2(ITEM, payload, item_dir=item_dir)
+    w.back = True
+    assert held.value.again().taken
+    relative = w.share.version_dir.relative_to(w.share.lib)
+    assert [p["versionDir"] for p in w.posted] == [f"media:/{relative}", f"{CATALOG}/{relative}"]
+
+
+@pytest.mark.parametrize("status", [500, 503, 403, 400])
+@pytest.mark.parametrize("asked", ["/api/settings", f"/items/{ITEM}"],
+                         ids=["settings", "record-of-a-rolled-back"])
+def test_a_hand_over_waits_while_the_form_cannot_be_had(
+    asked: str, status: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, RolledBack)
+    w.record = _item(w, "establish")
+    item_dir, payload = _handover(w)
+    w.back = asked != "/api/settings"           # only then is the record read
+    w.fails = [(asked, status)]
+    with pytest.raises(Unrecorded) as held:
+        w.client.packaging_complete_v2(ITEM, payload, item_dir=item_dir)
+    assert w.posted == [] and not held.value.failure
+    assert held.value.again().taken and len(w.posted) == 1
+
+
+def test_a_hand_over_of_a_title_that_is_gone_posts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, RolledBack)
+    w.record = _item(w, "establish")
+    item_dir, payload = _handover(w)
+    w.back = True
+    w.fails = [(f"/items/{ITEM}", 404)]
+    handed = w.client.packaging_complete_v2(ITEM, payload, item_dir=item_dir)
+    assert (handed.taken, handed.status, w.posted) == (False, 404, [])
+
+
+def test_a_catalog_without_settings_says_no_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, RolledBack)
+    w.record = _item(w, "establish")
+    item_dir, payload = _handover(w)
+    w.back = True
+    w.fails = [("/api/settings", 404)]
+    assert w.client.packaging_complete_v2(ITEM, payload, item_dir=item_dir).taken
+    assert w.posted[0]["versionDir"] == f"{CATALOG}/{w.share.version_dir.relative_to(w.share.lib)}"
+
+
+class NoRoom(NamedWorld):
+    """Several storages: a read of a title's record asks for the room of its running
+    step, which there is none of once the package has taken it."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__(tmp_path, monkeypatch)
+        self.full = False
+        self.records: list[bool] = []       # of each read of a record: whether it was full
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
+        parts = request.url.path.strip("/").split("/")
+        if request.method == "GET" and parts[:2] == ["api", "analyze"] and len(parts) == 4:
+            self.records.append(self.full)
+            if self.full:
+                return httpx.Response(503, json={"reason": "no-room"}, headers=HEADER)
+        return super()._answer(request)
+
+
+@pytest.mark.parametrize("how", ["package", "takein", "extra"])
+def test_a_package_that_is_made_is_handed_over_without_asking_for_its_record(
+    how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, NoRoom)
+    _rolls_back(monkeypatch, w, "extra_payload" if how == "extra" else "version_payload",
+                what="full")
+    if how == "extra":
+        next(s for s in SCENARIOS if s.__name__ == "extra")(w, monkeypatch)
+    else:
+        w.record = _item(w, "takein" if how == "takein" else "establish")
+        w.steps = {"takein" if how == "takein" else "package": "pending"}
+        _job(w, takein=how == "takein")
+    assert w.full and w.records == [False]          # read once, at the start
+    [sent] = [body for _, url, body in _writes(w) if url.endswith("/packaging-complete")]
+    assert sent["extraDir" if how == "extra" else "versionDir"].startswith("media:/movies/")
+    assert _writes(w)[-1][2]["status"] == "done"
+
+
+# ------------------------------------------- an original a run left in staging
+
+class _Killed(BaseException):
+    pass
+
+
+def _dies_before_the_version(monkeypatch: pytest.MonkeyPatch, w: World) -> None:
+    """A run of a record with names that dies with the original in its staged folder."""
+    real = library.place
+
+    def place(staged: Path, target: Path) -> bool:
+        if staged.name == "version":
+            raise _Killed
+        return real(staged, target)
+
+    monkeypatch.setattr(library, "place", place)
+    w.record = _item(w, "establish")
+    with pytest.raises(_Killed):
+        _job(w)
+    monkeypatch.setattr(library, "place", real)
+
+
+def test_an_original_left_in_staging_comes_back_once_its_volume_has_another_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, NamedWorld)
+    _dies_before_the_version(monkeypatch, w)
+    assert not w.share.original.exists()
+    original, staging = (p.relative_to(w.share.lib) for p in (w.share.original, w.share.staging))
+    new = tmp_path / "srv"
+    w.share.lib.rename(new)
+    monkeypatch.setenv("MEDIA_VOLUMES", f"media={new}")
+    assert library.restore_original(new / staging)
+    assert (new / original).is_file()
+    assert not (new / staging / library.ORIGINAL_NOTE).exists()
+
+
+def test_a_note_on_a_volume_that_is_not_mounted_moves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, NamedWorld)
+    _dies_before_the_version(monkeypatch, w)
+    note = w.share.staging / library.ORIGINAL_NOTE
+    note.write_text(note.read_text().replace('"media:/', '"fast:/'))
+    before = _tree(w.share.lib)
+    assert not library.restore_original(w.share.staging)
+    assert _tree(w.share.lib) == before
+
+
+def test_a_note_written_again_on_a_storage_of_several_keeps_the_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, NamedWorld)
+    _dies_before_the_version(monkeypatch, w)
+    w.share.original.write_bytes(b"another file at the arrival")     # it can't go back
+    monkeypatch.setattr(storage, "current",
+                        storage.Storage("id", "media", PLATFORM, str(w.share.lib)))
+    assert not library.restore_original(w.share.staging)
+    note = json.loads((w.share.staging / library.ORIGINAL_NOTE).read_text())
+    assert Path(note["to"]).parent.name != "version"              # the folder's other name
+    for key in ("from", "to"):
+        assert note[f"{key}Name"] == f"media:/{Path(note[key]).relative_to(w.share.lib)}"
+
+
+# ------------------------------------------- what waits, what fails, what is left
+
+def test_a_take_in_the_catalog_recorded_already_says_that_it_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, Answers)
+    w.record = named(_item(w, "add"), str(w.share.lib), "fast")
+    w.steps = {"takein": "in_progress"}
+    assert _refused(w, takein=True) == ("PUT", f"{STEP}/takein", {
+        "status": "pending", "details": "waits_for=not-mounted:fast"})
+
+
+@pytest.mark.parametrize(("mode", "takein"), [("takein", False), ("establish", True)])
+def test_another_jobs_record_that_cannot_be_used_says_nothing(
+    mode: str, takein: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, Answers)
+    w.record = named(_item(w, mode), str(w.share.lib), "fast")
+    w.steps = {"takein" if takein else "package": "pending"}
+    _job(w, takein=takein)
+    assert _writes(w) == [] and _ops(w) == []
+
+
+def test_an_extra_on_a_volume_whose_folder_is_gone_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, Answers)
+    monkeypatch.setenv("MEDIA_VOLUMES", f"media={w.share.lib},fast={tmp_path / 'gone'}")
+    w.record = {"id": EXTRA, "parentId": ITEM, "kind": "trailer", "title": "Trailer",
+                "path": "fast:/x.mov", "state": "transcoded"}
+    before = _tree(w.share.lib)
+    extras._handle_extra(EXTRA, {"extraId": EXTRA}, w.client)
+    assert _tree(w.share.lib) == before and _ops(w) == []
+    [(_, _, body)] = _writes(w)
+    assert body == {"status": "pending", "details": "waits_for=storage-away"}
+
+
+def test_an_extras_record_has_its_storage_where_this_service_has_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, World)
+    lib = str(w.share.lib)
+    item = str(w.share.item_dir)
+    body = named({
+        "id": EXTRA, "parentId": ITEM, "path": str(w.share.original), "state": "transcoded",
+        "library": {
+            "contract": 1, "itemDir": item, "inboxDir": str(w.share.inbox),
+            "stagingDir": str(w.share.work / "staging" / f"extra-{EXTRA}"),
+            "extraDir": f"{item}/extras/{EXTRA}", "recorded": False,
+            "record": {"kind": "trailer"},
+            "original": {"name": w.share.original.name},
+            "storage": {"id": "i", "name": "media", "platform": PLATFORM, "root": lib},
+        },
+    }, lib)
+    assert body["library"]["storage"]["root"] == "media:/"
+    reading = mounts.read(body, HEADER, EXTRA_PLACES, EXTRA_OPENED)
+    extra = ClaimedExtra.from_json(EXTRA, body, reading)
+    assert extra.library_error is None and extra.storage.root == lib
+
+
+def test_a_finished_packages_leftovers_stay_while_a_name_of_the_record_is_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _world(tmp_path, monkeypatch, NamedWorld)
+    finish = library.finish
+    monkeypatch.setattr(library, "finish", lambda *args, **kwargs: None)
+    w.record = _item(w, "establish")
+    add = _item(w, "add")          # made while the original is at its arrival
+    _job(w)                                       # the run dies before it clears up
+    monkeypatch.setattr(library, "finish", finish)
+    add["path"] = str(w.share.version_dir / "original.mkv")
+    add["library"]["build"]["versionId"] = NEXT_VERSION
+    for key, under in (("stagingDir", w.share.work / "staging"),
+                       ("versionDir", w.share.item_dir / "versions")):
+        add["library"]["build"][key] = str(under / NEXT_VERSION)
+    add["library"]["current"] = {"versionId": VERSION, "dir": str(w.share.version_dir)}
+    add["library"]["source"]["sizeBytes"] = (w.share.version_dir / "original.mkv").stat().st_size
+    add["subtitleFiles"][0]["path"] = str(tmp_path / "gone" / "x.srt")
+    w.record, w.steps = add, {"package": "done"}
+    monkeypatch.setenv("MEDIA_VOLUMES", f"media={w.share.lib},fast={tmp_path / 'gone'}")
+    answer = w._answer
+
+    def away(request: httpx.Request) -> httpx.Response:
+        got = answer(request)
+        return httpx.Response(got.status_code, content=got.content.replace(
+            f"{tmp_path / 'gone'}/".encode(), b"fast:/"), headers=dict(got.headers))
+
+    w.client._http = httpx.Client(transport=httpx.MockTransport(away))
+    assert w.share.staging.is_dir()
+    _job(w)
+    assert w.share.staging.is_dir()
+    (tmp_path / "gone").mkdir()                   # the storage is back
+    _job(w)
+    assert not w.share.staging.exists()

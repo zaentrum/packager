@@ -347,7 +347,11 @@ without it holds full paths, used as they are. Each answer's header decides.
 
 - Every place in a record becomes a path of this packager where the record is
   read. The start-up clean-up looks at this table's own places.
-- Reports and log lines carry names where the record had names.
+- Reports and log lines carry names where the record had names. Before each
+  hand-over of a version or an extra, `GET /api/settings` says whether the
+  catalog still takes names; only where its answer has no header (a catalog
+  rolled back during the run) is the title's record read again, for the full
+  paths. While neither can be had the message waits.
 - A volume this packager has not got: the step is `pending` with
   `waits_for=not-mounted:<name>`, no attempt is counted. A volume whose folder
   is away: `waits_for=storage-away`. A name that is no file's, or one that

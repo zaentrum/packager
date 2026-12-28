@@ -602,20 +602,32 @@ def _write_down(path: Path, doc: dict[str, Any]) -> None:
     storage.flush_names(path.parent)
 
 
-def move_original_in(original: Path, staged: Path, staging_dir: Path) -> None:
+def _noted(came_from: Path, to: Path, named: bool) -> dict[str, str]:
+    """The original's note: the two places as this run has them and, where the
+    record held names, their names too, as the sentinel keeps versionName: a
+    later run may have the volume at another place."""
+    doc = {"from": str(came_from), "to": str(to)}
+    if named:
+        table = mounts.table()
+        doc |= {"fromName": table.name(str(came_from)), "toName": table.name(str(to))}
+    return doc
+
+
+def move_original_in(original: Path, staged: Path, staging_dir: Path, *,
+                     named: bool = False) -> None:
     """Rename the original into the staged version folder, as `staged`:
     the last step before that folder is renamed into the record. The note
     of where it came from (ORIGINAL_NOTE) is written first, on disk before
     the rename, so a run that fails or dies from here on gives it back
     (restore_original). The file itself, never a link to it, never a
-    copy, never over another file."""
+    copy, never over another file. named: the record held names."""
     if original.is_symlink():
         raise PackageError(f"the original {original} is a link: a version folder keeps the "
                            f"file itself")
     if os.path.lexists(staged):
         raise PackageError(f"{staged} is there already")
     note = staging_dir / ORIGINAL_NOTE
-    _write_down(note, {"from": str(original), "to": str(staged)})
+    _write_down(note, _noted(original, staged, named))
     try:
         _rename(original, staged)
     except OSError as e:
@@ -664,7 +676,12 @@ def _original_back(staging_dir: Path) -> bool:
     try:
         doc = json.loads(note.read_bytes())
         came_from, staged = Path(doc["from"]), Path(doc["to"])
-    except (OSError, ValueError, TypeError, KeyError) as e:
+        # A note with names, by this service's own places for the volumes.
+        named = "fromName" in doc
+        if named:
+            table = mounts.table()
+            came_from, staged = (Path(table.path(doc[k])) for k in ("fromName", "toName"))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, NameFault) as e:
         log.error("packager.library.original_note_unreadable", note=str(note), error=str(e)[:200])
         return False
     folders = _version_folders(staging_dir)
@@ -675,7 +692,7 @@ def _original_back(staging_dir: Path) -> bool:
     if storage.current is None:
         back = all([_put_back(folder / staged.name, came_from) for folder in folders])
     else:
-        back = _taken_back(staging_dir, staged, came_from)
+        back = _taken_back(staging_dir, staged, came_from, named)
     if not back:
         return False
     try:
@@ -710,14 +727,14 @@ def _put_back(staged: Path, came_from: Path) -> bool:
     return True
 
 
-def _taken_back(staging_dir: Path, staged: Path, came_from: Path) -> bool:
+def _taken_back(staging_dir: Path, staged: Path, came_from: Path, named: bool) -> bool:
     """_put_back on a storage of several, until the staged folder is gone
     (restore_original). `staged`: where the note says the original is."""
     version, ended = _version_folders(staging_dir)
     aside = ended / staged.name
     try:
         if staged != aside and os.path.lexists(version):    # else it went into the record
-            _write_down(staging_dir / ORIGINAL_NOTE, {"from": str(came_from), "to": str(aside)})
+            _write_down(staging_dir / ORIGINAL_NOTE, _noted(came_from, aside, named))
         for _ in range(_LOOKS):
             _aside(version)
             if not _put_back(aside, came_from):
@@ -1435,7 +1452,7 @@ def _into_the_record(
     storage.flush(vstage)
     if lib.build.original_name is not None:
         original = Path(item.path)
-        move_original_in(original, vstage / lib.build.original_name, staging)
+        move_original_in(original, vstage / lib.build.original_name, staging, named=item.named)
         storage.flush_names(vstage, original.parent)
     if place(vstage, Path(lib.build.version_dir)):
         return True
@@ -2099,13 +2116,12 @@ def version_payload(lib: ItemLibrary, placed: Placed, source: dict[str, Any]) ->
     run renamed it there: the catalog moves the item's path to it as it
     records the version. A version taken in (takenIn) names no package:
     the catalog records it without one, and the item plays from its
-    original. Where the record held names, the version folder and the
-    original in it go back as names."""
-    name = lib.build.version_name
+    original. The places are this container's: where the record held names, the
+    hand-over writes them as the catalog spells them (packaging_complete_v2)."""
     if placed.package is None:
         payload: dict[str, Any] = {
             "layout": "v2",
-            "versionId": lib.build.version_id, "versionDir": name or lib.build.version_dir,
+            "versionId": lib.build.version_id, "versionDir": lib.build.version_dir,
             "sourceId": lib.source.source_id, "sourceRecorded": True,
             "takenIn": True,
             "sidecars": [],
@@ -2115,7 +2131,7 @@ def version_payload(lib: ItemLibrary, placed: Placed, source: dict[str, Any]) ->
         payload = {
             "layout": "v2",
             "versionId": lib.build.version_id, "packageId": placed.package.get("packageId"),
-            "versionDir": name or lib.build.version_dir,
+            "versionDir": lib.build.version_dir,
             "complete": placed.complete,
             "sourceId": lib.source.source_id, "sourceRecorded": True,
             "package": placed.package,
@@ -2124,7 +2140,7 @@ def version_payload(lib: ItemLibrary, placed: Placed, source: dict[str, Any]) ->
         }
     if placed.original is not None:
         payload["original"] = {
-            "path": f"{name}/{placed.original.name}" if name else str(placed.original),
+            "path": str(placed.original),
             "name": placed.original.name}
     return payload
 
@@ -2324,7 +2340,7 @@ def extra_payload(
 ) -> dict[str, Any]:
     """POST /api/extras/{id}/packaging-complete, v2 (contract section 2.6)."""
     return {
-        "layout": "v2", "extraId": extra_id, "extraDir": lib.extra_name or lib.extra_dir,
+        "layout": "v2", "extraId": extra_id, "extraDir": lib.extra_dir,
         "packageId": placed.package.get("packageId"), "complete": placed.complete,
         "package": placed.package, "source": source,
     }

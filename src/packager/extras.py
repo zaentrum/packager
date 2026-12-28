@@ -71,7 +71,7 @@ import structlog
 from . import apart, library, mounts, names
 from . import storage as storages
 from .events import build_consumer, is_retry, parse_envelope, parse_extra_id
-from .katalog import ClaimedExtra, Handover, KatalogClient, Refused, Unavailable
+from .katalog import ClaimedExtra, Handover, KatalogClient, Refused, Unavailable, spelling
 from .machine import NotReady, check, checked
 from .packager import (
     PACKAGES_ROOT,
@@ -443,8 +443,8 @@ def _process_extra_library(
                  package_id=placed.package.get("packageId"),
                  reported_again=placed.reported_again or None)
 
-    _extra_result(extra.id, client, lambda: client.extra_packaging_complete_v2(extra.id, payload),
-                  details, finish)()
+    _extra_result(extra.id, client, lambda: client.extra_packaging_complete_v2(
+        extra.id, payload, **spelling(extra)), details, finish)()
 
 
 def _extra_alive(extra_id: str, client: KatalogClient, first: bool) -> tuple[str, bool]:
