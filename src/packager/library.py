@@ -46,7 +46,8 @@ title's folder (item.json, metadata.json, events/).
 Staging: `<stagingDir>/` holds the run's sentinel `.packaging`
 ({startedAt, pid, host}, what it works from: {mode, sourceId,
 handoff}, and, once built, {missing}: the listed renditions the package
-lacks) beside what it builds, `source/` and `version/`
+lacks; an add's on one of several storages also {flushed}, once its package
+is on the disk) beside what it builds, `source/` and `version/`
 for an item, `extra/` for an extra, so the sentinel never enters the
 record. A run starts by removing what an earlier run of the same version
 left there. The startup sweep removes entries of runs that started more
@@ -422,8 +423,8 @@ def half_added(staging_dir: Path) -> bool:
     package, or can't be listed. A sentinel that names none (an older
     packager's) says it by hls/, renamed first, being gone; one whose
     versionDir is no path says nothing, and its folder is kept. On a storage
-    of several the version folder being there is enough: the first of the
-    renames may still land (storage.py)."""
+    of several it is enough that the version folder is there and the package
+    on the disk (_begun): the first of the renames may still land."""
     staged = staging_dir / "version"
     try:
         os.stat(staged / COMPLETE)
@@ -432,13 +433,15 @@ def half_added(staging_dir: Path) -> bool:
     except OSError:
         return True
     try:
-        vdir = json.loads((staging_dir / SENTINEL).read_bytes())["versionDir"]
+        run = json.loads((staging_dir / SENTINEL).read_bytes())
+        vdir = run["versionDir"]
     except (OSError, ValueError, TypeError, KeyError):
         return not os.path.lexists(staged / "hls")
     if not isinstance(vdir, str) or not vdir:
         return True
     try:
-        return bool(_package_parts(Path(vdir))) or storage.current is not None
+        return bool(_package_parts(Path(vdir))) or (
+            storage.current is not None and run.get(_FLUSHED) is True)
     except FileNotFoundError:
         return False              # no version folder: nothing to complete
     except OSError:
@@ -1362,8 +1365,8 @@ def _add_package(
     moves back what they moved, and one that can't keeps it, for the next
     run to complete. On a storage of several nothing is moved back: a rename
     back that landed late would take a part out of the finished package. And
-    a package whole in staging, whose first rename may still land, is
-    completed and not built again (_begun)."""
+    a package that is on the disk in staging, whose first rename may still
+    land, is kept, completed and not built again (_begun)."""
     vid, sid = lib.build.version_id, lib.source.source_id
     vdir, sdir = Path(lib.build.version_dir), Path(lib.source.record_dir)
     staging = Path(lib.build.staging_dir)
@@ -1416,9 +1419,10 @@ def _add_package(
         note_room(error)
         try:
             left = _package_parts(vdir)
+            begun = _begun(staging, version)
         except OSError as e:          # not known to be empty: the rest stays
-            left = [f"(can't be listed: {str(e)[:200]})"]
-        if left:
+            left, begun = [f"(can't be listed: {str(e)[:200]})"], False
+        if left or begun:
             log.error("packager.library.add_unfinished", item_id=item.id, version_id=vid,
                       parts=left, staging=str(staging))
         else:
@@ -1431,20 +1435,39 @@ def _add_package(
 
 
 def _begun(staging: Path, version: bytes) -> bool:
-    """Whether a killed add on a storage of several had built its package,
-    for the version.json that is there, and may have sent the first of its
-    renames: whatever lands late, the next run carries out the same ones."""
+    """Whether an add on a storage of several that failed or was killed had
+    built its package, for the version.json that is there, and may have sent
+    the first of its renames: whatever lands late, the next run carries out
+    the same ones. Only a package that is known to be on the disk: a flush
+    that failed says so once, and the next succeeds without the bytes."""
     if storage.current is None:
         return False
     vstage = staging / "version"
     try:
         run = json.loads((staging / SENTINEL).read_bytes())
-        # What the package lacks is noted once it is whole, before any rename.
-        return run.get("mode") == ADD and "missing" in run \
+        return run.get("mode") == ADD and run.get(_FLUSHED) is True \
             and (vstage / VERSION_RECORD).read_bytes() == version \
             and set(CHAIN) <= set(os.listdir(vstage))
     except (FileNotFoundError, NotADirectoryError, ValueError, AttributeError):
         return False
+
+
+# What an add's sentinel says once its package is on the disk.
+_FLUSHED = "flushed"
+
+
+def _note_flushed(staging: Path) -> None:
+    """Say in an add's sentinel, before the first of its renames, that its
+    package is on the disk (_begun). Nothing with one storage."""
+    sentinel = staging / SENTINEL
+    if storage.current is None:
+        return
+    try:
+        doc = json.loads(sentinel.read_bytes())
+    except (FileNotFoundError, ValueError):     # an older packager's add, begun already
+        return
+    if doc.get(_FLUSHED) is not True:
+        _write_down(sentinel, {**doc, _FLUSHED: True})
 
 
 def _holding_its_original(item: ClaimedItem, lib: ItemLibrary) -> bytes:
@@ -1538,6 +1561,7 @@ def _add_into(vstage: Path, vdir: Path, version: bytes, names: list[str]) -> Non
             raise PackageError(f"versions/{vdir.name}/version.json changed while its package "
                                f"was built")
         storage.flush(vstage)
+        _note_flushed(vstage.parent)
         for name in names:
             src, dst = vstage / name, vdir / name
             if name == SUBS and _both(src, dst) and dst.is_dir() and not dst.is_symlink():

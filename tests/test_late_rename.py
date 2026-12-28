@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import shutil
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -347,6 +348,90 @@ def test_an_add_that_fails_moves_nothing_back_and_is_completed(
     rig.catalog.errors.clear()
     _run_until_done(rig)
     assert rig.catalog.errors == [] and rig.package_whole() and rig.binaries.builds == 1
+
+
+def test_an_add_whose_files_did_not_reach_the_disk_is_built_again(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The storage goes while the package is flushed, and a segment's bytes
+    are lost: the flush says so once, and the next one no more. The run that
+    failed can't clear up, as its storage is away."""
+    rig = _several("add-v2", tmp_path, monkeypatch)
+    lib, away = rig.share.lib, tmp_path / "away"
+    segment = Path("hls") / "a0" / "seg-00001.m4s"
+    good: list[bytes] = []
+    fsync, sleep = os.fsync, time.sleep
+
+    def fails_once(fd: int) -> None:
+        staged = rig.share.staging / "version"
+        if not good and (staged / library.COMPLETE).exists():
+            good.append((staged / segment).read_bytes())
+            (staged / segment).write_bytes(bytes(len(good[0])))
+            lib.rename(away)
+            lib.mkdir()
+            raise OSError(5, "Input/output error")
+        fsync(fd)
+
+    def comes_back(seconds: float) -> None:
+        if away.exists():
+            lib.rmdir()
+            away.rename(lib)
+        else:
+            sleep(seconds)
+
+    monkeypatch.setattr(os, "fsync", fails_once)
+    monkeypatch.setattr(time, "sleep", comes_back)
+    _run_until_done(rig)
+    assert good and rig.catalog.steps["package"] == "done" and rig.binaries.builds == 2
+    assert (rig.share.version_dir / segment).read_bytes() == good[0]
+
+
+def test_an_add_that_was_not_on_the_disk_is_swept(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # None of its renames was sent: nothing may still land.
+    rig = _several("add-v2", tmp_path, monkeypatch)
+
+    def killed(*_folders: Path) -> None:
+        raise _Killed
+
+    with pytest.MonkeyPatch.context() as mp, suppress(_Killed):
+        mp.setattr(storage, "flush", killed)
+        rig.run()
+    assert (rig.share.staging / "version" / library.COMPLETE).is_file()
+    assert library.sweep_staging(rig.share.work, stale_after_seconds=-60) == 1
+
+
+def test_the_late_clean_up_of_an_add_that_failed_costs_no_title(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first rename of an add fails, and the run is killed at the next
+    one it sends, whichever that is: it lands among the next run's."""
+    for at in range(60):
+        with pytest.MonkeyPatch.context() as mp:
+            rig = _several("add-v2", tmp_path / str(at), mp)
+            late = Late(rig)
+            rename, failed = os.rename, []
+
+            def fails(src: object, dst: object, rename: Callable = rename,
+                      failed: list = failed, late: Late = late, rig: Rig = rig) -> None:
+                if failed:
+                    if late.sent is None:
+                        late._send(Path(str(src)), Path(str(dst)))
+                    raise _Killed
+                if Path(str(dst)) == rig.share.version_dir / "hls":
+                    failed.append(dst)
+                    raise OSError(5, "Input/output error", str(dst))
+                rename(src, dst)
+
+            with pytest.MonkeyPatch.context() as m, suppress(_Killed):
+                m.setattr(os, "rename", fails)
+                rig.run()
+            assert failed
+            rig.catalog.errors.clear()
+            with late.lands(at, CALLS) as calls:
+                _run_until_done(rig)
+            assert rig.catalog.steps["package"] == "done" and rig.catalog.errors == [], at
+            assert rig.binaries.builds == 1 and rig.package_whole()
+        if late.sent is None or calls[0] < at:
+            break
 
 
 @pytest.mark.parametrize("kind", ["item-v2", "takein-v2"])
