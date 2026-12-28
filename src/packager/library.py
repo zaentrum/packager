@@ -78,7 +78,7 @@ from typing import Any
 import structlog
 
 from . import libv2_records as rec
-from . import records
+from . import records, storage
 from .katalog import (
     _UUID,
     ADD,
@@ -510,9 +510,11 @@ def place(staged: Path, target: Path) -> bool:
     anything: False when the target is there already, whole or not (the
     caller says which it may be). Its parent is made as needed, beside the
     staged folder (machine.make_beside): with that gone, or the share,
-    nothing is made."""
+    nothing is made. On a storage of several, what is renamed is on the disk
+    first (storage.flush)."""
     if os.path.lexists(target):
         return False
+    storage.flush(staged)
     make_beside(staged, target.parent)
     try:
         os.rename(staged, target)
@@ -885,6 +887,8 @@ def _write_the_source(
     """_source_into_the_record, under its lock."""
     sdir, staged = Path(lib.source.record_dir), staging / "source"
     sid = lib.source.source_id
+    if staged.is_dir():
+        storage.flush(staged)
     if source.new:
         if not place(staged, sdir):
             if not _summed(sdir):
@@ -978,6 +982,7 @@ def _take_out(sdir: Path, copies: dict[str, str]) -> None:
                         for e in doc.get("sidecars") or []}:
                 continue
             if _digest_at(sdir / name) == digest:
+                storage.ensure()
                 (sdir / name).unlink()
                 continue
             why = "not this run's bytes"
@@ -1333,6 +1338,7 @@ def _add_into(vstage: Path, vdir: Path, version: bytes, names: list[str]) -> Non
         if (vdir / VERSION_RECORD).read_bytes() != version:
             raise PackageError(f"versions/{vdir.name}/version.json changed while its package "
                                f"was built")
+        storage.flush(vstage)
         for name in names:
             src, dst = vstage / name, vdir / name
             if name == SUBS and dst.is_dir() and not dst.is_symlink():
@@ -1990,6 +1996,7 @@ def finish(staging_dir: str, inbox: Path | None = None, handoff: str | None = No
                  named="mode" in (run_of(Path(staging_dir)) or {}))
     sentinel = Path(staging_dir) / SENTINEL
     try:
+        storage.ensure()
         sentinel.unlink(missing_ok=True)
     except OSError as e:
         log.warning("packager.staging.sentinel_left", dir=str(staging_dir), error=str(e)[:200])

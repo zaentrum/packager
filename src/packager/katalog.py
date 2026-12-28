@@ -61,6 +61,7 @@ import httpx
 import structlog
 
 from . import libv2_records as rec
+from . import storage as storages
 
 log = structlog.get_logger(__name__)
 
@@ -229,6 +230,8 @@ class ItemLibrary:
     build: LibraryBuild
     # The item's complete version, {"versionId", "dir"}, or None.
     current: dict[str, Any] | None = None
+    # The storage its folders are on, of several; None with one.
+    storage: storages.Storage | None = None
 
 
 @dataclass(frozen=True)
@@ -245,6 +248,8 @@ class ExtraLibrary:
     # The file the package is made from, {name, sizeBytes, qh1}, as the
     # catalog took it in; None when the record names none.
     original: dict[str, Any] | None = None
+    # As an item's.
+    storage: storages.Storage | None = None
 
 
 @dataclass(frozen=True)
@@ -312,6 +317,23 @@ def _in(path: str, folder: str, name: str, where: str) -> None:
     want = os.path.join(folder, name)
     if path != want:
         raise LibraryRecordError(f"worker record: {where} {path} is not {want}")
+
+
+def _storage(lib: dict[str, Any], **folders: str) -> storages.Storage | None:
+    """library.storage, with several storages: where the run reads the mark
+    before it writes anything, and what every folder it writes in is on."""
+    raw = lib.get("storage")
+    if raw is None:
+        return None
+    try:
+        storage = storages.parse(raw)
+    except ValueError as e:
+        raise LibraryRecordError(f"worker record: library.storage {e}") from None
+    for key, path in folders.items():
+        if not storage.holds(path):
+            raise LibraryRecordError(
+                f"worker record: library.{key} {path} is not on its storage, {storage.root}")
+    return storage
 
 
 def _marks(value: Any, where: str) -> list[dict[str, Any]]:
@@ -413,11 +435,14 @@ def parse_item_library(raw: Any, item_id: str, item_type: str | None = None) -> 
     _in(build.staging_dir, os.path.dirname(build.staging_dir), build.version_id,
         "library.build.stagingDir")
     current = lib.get("current")
+    inbox_dir = _abs_path(lib, "inboxDir", "library")
     return ItemLibrary(
         root=root, item_dir=item_dir,
-        inbox_dir=_abs_path(lib, "inboxDir", "library"),
+        inbox_dir=inbox_dir,
         source=source, build=build,
         current=current if isinstance(current, dict) else None,
+        storage=_storage(lib, itemDir=item_dir, inboxDir=inbox_dir,
+                         **{"build.stagingDir": build.staging_dir}),
     )
 
 
@@ -436,14 +461,16 @@ def parse_extra_library(raw: Any, extra_id: str) -> ExtraLibrary:
         original = _block(original, "library.original")
         _size(original.get("sizeBytes"), "library.original.sizeBytes")
         _qh1(original.get("qh1"), "library.original.qh1")
+    inbox_dir = _abs_path(lib, "inboxDir", "library")
     return ExtraLibrary(
         item_dir=item_dir,
-        inbox_dir=_abs_path(lib, "inboxDir", "library"),
+        inbox_dir=inbox_dir,
         staging_dir=staging_dir,
         extra_dir=extra_dir,
         recorded=lib.get("recorded") is True,
         record=_block(lib.get("record"), "library.record"),
         original=original,
+        storage=_storage(lib, itemDir=item_dir, inboxDir=inbox_dir, stagingDir=staging_dir),
     )
 
 
@@ -486,6 +513,11 @@ class ClaimedItem:
     # fails with it.
     library: ItemLibrary | None = None
     library_error: str | None = None
+
+    @property
+    def storage(self) -> storages.Storage | None:
+        """The storage its folders are on, of several."""
+        return self.library.storage if self.library is not None else None
 
     @property
     def tmdb_id(self) -> str | None:
@@ -540,6 +572,16 @@ def _says_gone(resp: httpx.Response, words: str) -> bool:
         return resp.json()["error"] == words
     except (ValueError, KeyError, TypeError):
         return False
+
+
+def _waits_for(resp: httpx.Response) -> str | None:
+    """What a 503 says the title waits for: its storage is away, or has no
+    room. None for any other."""
+    try:
+        reason = resp.json()["reason"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return reason if isinstance(reason, str) and reason in storages.WAITS else None
 
 
 def _sendable(text: str) -> str:
@@ -598,6 +640,10 @@ class ClaimedExtra:
     library: ExtraLibrary | None = None
     library_error: str | None = None
 
+    @property
+    def storage(self) -> storages.Storage | None:
+        return self.library.storage if self.library is not None else None
+
     @classmethod
     def from_json(cls, extra_id: str, body: dict[str, Any]) -> ClaimedExtra:
         """The record of `extra_id`, the id the request named: it names
@@ -638,6 +684,10 @@ class KatalogClient:
         # every title.
         for url in (self._base, self._token_url):
             httpx.URL(url)
+        # What a run's own process makes its client from (apart.py).
+        self.made_from: dict[str, Any] = {
+            "base_url": base_url, "token_url": token_url, "client_id": client_id,
+            "client_secret": client_secret, "timeout_seconds": timeout_seconds}
         self._client_id = client_id
         self._client_secret = client_secret
         self._http = httpx.Client(timeout=timeout_seconds)
@@ -709,6 +759,8 @@ class KatalogClient:
         code = resp.status_code
         if code == 404:
             return None
+        if code == 503 and (waits := _waits_for(resp)) is not None:
+            raise storages.Waits(waits)
         if code >= 500 or code in AWAY_STATUSES:
             raise Unavailable(f"http {code}", limited=code == 500)
         if not 200 <= code < 300:

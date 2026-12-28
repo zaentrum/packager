@@ -20,6 +20,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
+from . import storage
 from .katalog import Refused, Unavailable, Unrecorded
 
 # A disk that ran full is full for every title while it has less than this
@@ -238,6 +239,30 @@ def _lost(error: BaseException | None, folders: tuple[Path, ...]) -> str | None:
     return None
 
 
+def _on_temporary(error: BaseException | None) -> bool:
+    """Whether the error names a file in the temporary folder, as the one it
+    met or the one a tool wrote (`wrote`): its disk is no storage."""
+    temporary = tempfile.gettempdir()
+    for e in _chain(error):
+        for name in (getattr(e, "wrote", None), getattr(e, "filename", None)):
+            if isinstance(name, str) and Path(name).is_relative_to(temporary):
+                return True
+    return False
+
+
+def _check_storage(error: BaseException | None, full: bool, folders: tuple[Path, ...]) -> None:
+    """What a run on a storage of several meets first: a storage that is not
+    there is waited for (its watcher ends the run when that is too long), and
+    a write it had no room for waits, whatever its other titles need."""
+    if storage.wait_there():
+        raise NotReady("the storage was away", moment=True) from error
+    if full:
+        if not _on_temporary(error):
+            raise storage.NoRoom from error
+    elif (why := _unwritable(folders, 0)) is not None and any(t in why for t in _NO_ROOM):
+        raise storage.NoRoom from error
+
+
 def check(error: BaseException | None, *folders: Path,
           back: Callable[[], bool] = lambda: False) -> None:
     """Raise NotReady where a run that ended with `error` (None: with a file
@@ -253,6 +278,8 @@ def check(error: BaseException | None, *folders: Path,
 
             raise NotReady(f"no program {name}", missing) from error
     full = any(text in str(e) for e in _chain(error) for text in _NO_ROOM)
+    if storage.current is not None:
+        _check_storage(error, full, folders)
 
     def still() -> str | None:
         try:
@@ -274,7 +301,7 @@ def checked(*folders: Path) -> Iterator[None]:
     """check() for an error that escapes a run outside its packaging."""
     try:
         yield
-    except (Unavailable, Unrecorded, Refused):
+    except (Unavailable, Unrecorded, Refused, storage.Waits, storage.NoRoom):
         raise
     except Exception as e:
         check(e, *folders)

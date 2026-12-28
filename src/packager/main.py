@@ -25,6 +25,7 @@ import structlog
 import uvicorn
 from fastapi import FastAPI
 
+from . import apart, packager, storage
 from .config import Config
 from .extras import run_extras_worker
 from .katalog import KatalogClient
@@ -58,13 +59,73 @@ def _sweep(grace_seconds: float, work_root: str) -> None:
     that folder only; the library itself is never walked). Either finds
     nothing where its tree isn't there. On its own thread; the worker
     doesn't wait for it. Neither tree is made here: with the share gone it
-    would be made in the bare mount point, and pass for the share."""
+    would be made in the bare mount point, and pass for the share.
+
+    With several storages each connected one is swept by itself, only after
+    its mark was read (_sweep_storages)."""
+    volumes = storage.volumes()
+    if volumes and _sweep_storages(grace_seconds, work_root, volumes):
+        return
+    _sweep_folders(grace_seconds, work_root)
+
+
+def _sweep_folders(grace_seconds: float, work_root: str,
+                   of: storage.Storage | None = None) -> None:
+    """The sweep of the folders of one storage (`of`), or of the only one."""
     for sweep, args in ((sweep_leftovers, (grace_seconds,)), (sweep_staging, (Path(work_root),))):
+        if of is not None and sweep is sweep_leftovers and not of.holds(packager.PACKAGES_ROOT):
+            continue        # the package store is on the first storage alone
         try:
             sweep(*args)
         except Exception:
             structlog.get_logger("packager.main").exception("packager.sweep.failed",
                                                             sweep=sweep.__name__)
+
+
+def _sweep_storages(grace_seconds: float, work_root: str,
+                    volumes: dict[str, tuple[object, str | None]]) -> bool:
+    """With further volumes that bear a mark, or do not answer: sweep each
+    storage of this platform in a process of its own (apart.sweep), its
+    mark read first, and none that is not there. False where the volumes turn
+    out to be no storages, and the only one is swept as always.
+
+    Which platform's they are is what the first storage's mark says: without
+    it no further volume is touched."""
+    log = structlog.get_logger("packager.main")
+    first_root = str(packager.PACKAGES_ROOT.parent)
+    marked = {name: doc for name, (doc, why) in volumes.items()
+              if why is None and isinstance(doc, dict)}
+    doc, why = storage.look(first_root)
+    if why == "" and not marked:
+        return False
+    try:
+        if why is not None or not isinstance(doc, dict):
+            raise ValueError(why or "its mark is not there")
+        first = storage.parse({"id": doc.get("storage"), "name": doc.get("name"),
+                               "platform": doc.get("platform"), "root": first_root})
+    except ValueError as e:
+        log.warning("packager.sweep.storages_unknown", why=str(e)[:200])
+        return True
+    sweeps = [(first, work_root)]
+    for name, mark in marked.items():
+        root = str(storage.VOLUMES / name)
+        if mark.get("platform") != first.platform or mark.get("name") != name:
+            log.warning("packager.sweep.not_a_storage_of_this_platform", volume=name)
+            continue
+        try:
+            of = storage.parse({"id": mark.get("storage"), "name": name,
+                                "platform": first.platform, "root": root})
+        except ValueError:
+            continue
+        sweeps.append((of, str(Path(root) / ".work")))
+    threads = [threading.Thread(target=apart.sweep, args=(of, grace_seconds, work), daemon=True,
+                                name=f"packager-sweep-{of.name}")
+               for of, work in sweeps]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return True
 
 
 def main() -> int:

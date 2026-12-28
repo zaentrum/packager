@@ -68,7 +68,8 @@ from typing import Any
 
 import structlog
 
-from . import library
+from . import apart, library
+from . import storage as storages
 from .events import build_consumer, is_retry, parse_envelope, parse_extra_id
 from .katalog import ClaimedExtra, Handover, KatalogClient, Refused, Unavailable
 from .machine import NotReady, check, checked
@@ -85,6 +86,7 @@ from .worker import (
     Messages,
     Result,
     _details,
+    _legacy_inbox,
     _parse_settings,
     _source_block,
     _with_settings,
@@ -352,11 +354,10 @@ def _process_extra_library(
         log.warning("packager.extra.no_path", extra_id=extra.id)
         _run_failed(extra.id, client, "the extra's record has no path")
         return
-    handoffs = {p: library.handoff_id(p)
-                for p in (Path(lib.inbox_dir), extra_inbox_dir(extra.id))}
+    legacy_inbox = _legacy_inbox(lib.storage, lib.inbox_dir, extra_inbox_dir(extra.id))
+    handoffs = {p: library.handoff_id(p) for p in (Path(lib.inbox_dir), legacy_inbox)}
     try:
-        inputs, inbox = library.handoff(lib.inbox_dir, extra_inbox_dir(extra.id), extra.path,
-                                        PACKAGE_EXTRA)
+        inputs, inbox = library.handoff(lib.inbox_dir, legacy_inbox, extra.path, PACKAGE_EXTRA)
     except ContractError as e:
         check(e, _built_in(extra))
         log.warning("packager.extra.bad_handoff", extra_id=extra.id, error=str(e))
@@ -438,6 +439,8 @@ def _handle_extra(
     envelope: dict[str, Any],
     client: KatalogClient,
     options: PackageOptions | None = None,
+    *,
+    runs: apart.Runs | None = None,
 ) -> None:
     """Resolve, guard and package one extra. The packaging body attributes
     its own errors to the package step; this wrapper owns the resolve and
@@ -467,7 +470,22 @@ def _handle_extra(
         log.info("packager.extra.stale_handover", extra_id=extra_id, state=extra.state,
                  retry=retry)
         return
-    _process_extra(extra, envelope, client, options)
+    if extra.storage is not None and storages.current is None:
+        # On a storage of several: in a process of its own (apart.py).
+        job = apart.Job("extra", extra.storage, client.made_from, extra_id, envelope=envelope,
+                        options=options)
+        (runs or apart.Runs()).work(job, partial(_waits, extra_id, client, storages.WAITS_AWAY))
+        return
+    try:
+        _process_extra(extra, envelope, client, options)
+    except storages.NoRoom:
+        _waits(extra_id, client, storages.WAITS_NO_ROOM)
+
+
+def _waits(extra_id: str, client: KatalogClient, reason: str) -> None:
+    """worker._waits for an extra."""
+    log.warning("packager.extra.waits", extra_id=extra_id, waits_for=reason)
+    client.upsert_extra_step(extra_id, "pending", details=f"waits_for={reason}")
 
 
 def run_extras_worker(
@@ -529,8 +547,10 @@ def run_extras_worker(
                 client.upsert_extra_step(extra_id, "failed", error=reason)
 
             messages.handle(
-                msg, partial(_handle_extra, extra_id, parse_envelope(raw), client, options),
+                msg, partial(_handle_extra, extra_id, parse_envelope(raw), client, options,
+                             runs=messages.runs),
                 failed, partial(_extra_alive, extra_id, client), extra_id=extra_id)
     finally:
+        messages.runs.close()
         consumer.close()
         log.info("packager.extra.consumer.stopped")

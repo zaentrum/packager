@@ -81,7 +81,8 @@ from typing import Any
 import httpx
 import structlog
 
-from . import library
+from . import apart, library
+from . import storage as storages
 from .events import (
     build_consumer,
     is_retry,
@@ -243,10 +244,29 @@ class Messages:
         self._filled: set[tuple[int, int, bytes]] = set()
         self._moments: dict[tuple[int, int, bytes], int] = {}
         self._slow: dict[tuple[int, int, bytes], int] = {}
+        # The process of a message's run, for a title on a storage of several.
+        self.runs = apart.Runs()
 
     def handle(self, msg: Any, work: Callable[[], object], failed: Callable[[str], object],
                alive: Callable[[bool], tuple[str, bool]] = lambda _first: ("", True),
                **ids: str) -> None:
+        """_try, and the two ends a title on a storage of several has besides:
+        the catalog says it waits for its storage (the message is done with,
+        and sent again), or its run's own process has not finished (it is
+        handed out again)."""
+        place = (msg.partition(), msg.offset(), msg.value())
+        self.runs.place = place
+        try:
+            self._try(place, msg, work, failed, alive, ids)
+        except storages.Waits as e:
+            log.warning(f"{self._event}.storage.waits", **ids, reason=e.reason)
+            self._end(place, msg)
+        except apart.Again:
+            self._again(msg)
+
+    def _try(self, place: tuple[int, int, bytes], msg: Any, work: Callable[[], object],
+             failed: Callable[[str], object], alive: Callable[[bool], tuple[str, bool]],
+             ids: dict[str, str]) -> None:
         """Do the message's `work`, or send what it is still owed, and commit
         it once the catalog has what became of it. Until then it stays
         uncommitted and the next poll hands it out again, after a pause: the
@@ -255,7 +275,6 @@ class Messages:
         what the catalog has of that step, reporting it again where it says
         that it runs, and whether the catalog took that; told True until it
         has answered once in this wait (reported)."""
-        place = (msg.partition(), msg.offset(), msg.value())
         if (waits_for := self._not_ready.get(place)) is not None:
             if (over := self._over(place, waits_for, alive)) is not None:
                 # No failure either: it would be written over another run's.
@@ -300,6 +319,8 @@ class Messages:
             except Refused as e:
                 log.error(f"{self._event}.catalog.refused", **ids, reason=e.reason)
                 self._fail(place, failed, f"catalog: {e.reason}", ids)
+            except (storages.Waits, apart.Again):
+                raise
             except Exception as e:
                 # The packaging body reports its own errors on the step;
                 # anything that escapes is a bug. Fail it + commit, to avoid
@@ -333,6 +354,7 @@ class Messages:
         self._filled.discard(place)
         self._moments.pop(place, None)
         self._slow.pop(place, None)
+        self.runs.ended(place)
         self._consumer.commit(message=msg)
 
     def _over(self, place: tuple[int, int, bytes], wait: _Wait,
@@ -408,7 +430,7 @@ class Messages:
             # the same, and the next message would never be reached.
             log.exception(f"{self._event}.failure_unsendable", **ids, reason=str(e)[:300],
                           error=reason[:500], partition=place[0], offset=place[1])
-        except (Unavailable, Unrecorded):
+        except (Unavailable, Unrecorded, storages.Waits):
             raise
         except Exception as e:
             # Anything else says nothing about this title, and would lose the
@@ -575,6 +597,14 @@ def _told(item: ClaimedItem) -> None:
     are read again (Messages)."""
     if item.subtitle_files_withheld:
         raise Unavailable("subtitle files withheld")
+
+
+def _legacy_inbox(storage: storages.Storage | None, record_inbox: str, inbox: Path) -> Path:
+    """The package store's inbox of a title (`inbox`), where a handoff from
+    before the layout switched may lie. A title on a storage the package store
+    is not on has none: its handoff and package stay on its storage, and
+    another one is never asked. The record's own inbox then stands for it."""
+    return inbox if storage is None or storage.holds(inbox) else Path(record_inbox)
 
 
 def _built_in(item: ClaimedItem) -> Path:
@@ -827,6 +857,7 @@ def _process_library(
     original's place there."""
     lib = item.library
     assert lib is not None
+    legacy_inbox = _legacy_inbox(lib.storage, lib.inbox_dir, _INBOX_ROOT / item.id)
     if lib.build.mode == TAKEIN:
         # The catalog takes this title in with no package: the takein job
         # it sends for that does it, and reports its own step.
@@ -840,7 +871,6 @@ def _process_library(
         _run_failed(item.id, client, library.kept(staging))
         return
     original = library.original_at(item)
-    legacy_inbox = _INBOX_ROOT / item.id
     handoffs = {p: library.handoff_id(p) for p in (Path(lib.inbox_dir), legacy_inbox)}
     try:
         inputs, inbox = library.handoff(lib.inbox_dir, legacy_inbox, original)
@@ -859,8 +889,9 @@ def _process_library(
             not inputs.passed_over and library.has_handoff(legacy_inbox)))
         # Its handoff is gone: packaging the original instead would make a
         # package of another encode than the one the step reported.
-        msg = (f"the transcode step is done, but its handoff is in neither {lib.inbox_dir} nor "
-               f"{legacy_inbox}: transcode the item again")
+        looked = (f"is in neither {lib.inbox_dir} nor {legacy_inbox}"
+                  if legacy_inbox != Path(lib.inbox_dir) else f"is not in {lib.inbox_dir}")
+        msg = f"the transcode step is done, but its handoff {looked}: transcode the item again"
         if inputs.passed_over:
             # What to do comes before the folder: the step keeps 500 characters.
             msg = (f"transcoder handoff: {inputs.passed_over}: {REENCODE} (the transcode step is "
@@ -973,7 +1004,9 @@ def _finish_deleting(item: ClaimedItem) -> None:
     a later run without a handoff for this one (library.recorded_run)."""
     if item.library is None:
         return
-    for inbox in (Path(item.library.inbox_dir), _INBOX_ROOT / item.id):
+    lib = item.library
+    for inbox in (Path(lib.inbox_dir),
+                  _legacy_inbox(lib.storage, lib.inbox_dir, _INBOX_ROOT / item.id)):
         handoff = library.handoff_id(inbox)
         if (staging := library.recorded_run(item.library, handoff)) is not None:
             library.finish(str(staging), inbox, handoff)
@@ -1132,18 +1165,28 @@ def _handle_message(
     *,
     retry: bool = False,
     takein: bool = False,
+    runs: apart.Runs | None = None,
 ) -> None:
     """Resolve, guard, and package a single item — or take it in, for a
     takein job. Any error that the packaging body owns is already
     attributed to the `package` step by `_process_one` (to the `takein`
     step by `_process_takein`); this wrapper only owns the resolve +
     idempotency guard. The caller commits, except on Unavailable and
-    Unrecorded (Messages)."""
+    Unrecorded (Messages).
+
+    Of a title on a storage of several (item.storage), what touches its
+    files happens in a process of its own (apart.py), which runs this same
+    function."""
     # 1. Resolve the full item detail from the itemId on the event.
     item = client.get_item(item_id)
     if item is None:
         log.warning("packager.item.unknown", item_id=item_id)
         return
+    over_to: Callable[[Callable[[], object] | None], None] | None = None
+    if item.storage is not None and storages.current is None:
+        job = apart.Job("item", item.storage, client.made_from, item_id, retry, takein,
+                        options=options)
+        over_to = partial((runs or apart.Runs()).work, job)
 
     # 2. Idempotency guard: on a redelivered event whose package step (a
     #    takein job's takein step) has already finished, skip the
@@ -1162,12 +1205,22 @@ def _handle_message(
         else:
             log.info("packager.item.already_done", item_id=item_id, status=status, step=step)
         if status == "done" and not takein:
-            _finish_deleting(item)
+            if over_to is not None:
+                over_to(None)          # nothing is said on a finished step
+            else:
+                _finish_deleting(item)
         return
+    waits_away = partial(_waits, item_id, client, step, storages.WAITS_AWAY)
     if takein:
         # A takein has no transcode, so its job is no handover of one: the
         # stale-handover guard below is the package job's.
-        _process_takein(item, client)
+        if over_to is not None:
+            over_to(waits_away)
+            return
+        try:
+            _process_takein(item, client)
+        except storages.NoRoom:
+            _waits(item_id, client, step, storages.WAITS_NO_ROOM)
         return
 
     # 3. A stale handover: the transcoder writes its step's end before it
@@ -1185,7 +1238,21 @@ def _handle_message(
 
     # 4. Run the packaging body with all its katalog HTTP writes
     #    (upsert_step, packaging_complete).
-    _process_one(item, client, options)
+    if over_to is not None:
+        over_to(waits_away)
+        return
+    try:
+        _process_one(item, client, options)
+    except storages.NoRoom:
+        _waits(item_id, client, step, storages.WAITS_NO_ROOM)
+
+
+def _waits(item_id: str, client: KatalogClient, step: str, reason: str) -> None:
+    """A step that waits for its title's storage: pending, with what for, and
+    no failure. The catalog sends it again. Raises Unrecorded until it has
+    taken that."""
+    log.warning("packager.item.waits", item_id=item_id, step=step, waits_for=reason)
+    client.upsert_step(item_id, "pending", details=f"waits_for={reason}", step=step)
 
 
 def run_worker(
@@ -1251,10 +1318,11 @@ def run_worker(
             messages.handle(
                 msg,
                 partial(_handle_message, item_id, client, options, retry=is_retry(envelope),
-                        takein=takein),
+                        takein=takein, runs=messages.runs),
                 partial(_fail_item, item_id, client, TAKEIN_STEP if takein else PACKAGE_STEP),
                 partial(_item_alive, item_id, client, TAKEIN_STEP if takein else PACKAGE_STEP),
                 item_id=item_id)
     finally:
+        messages.runs.close()
         consumer.close()
         log.info("packager.consumer.stopped")

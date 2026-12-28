@@ -84,7 +84,7 @@ from typing import Any, TypeVar
 
 import structlog
 
-from . import cutoff, fragments, hdr10, hls, measured, regions
+from . import cutoff, fragments, hdr10, hls, measured, regions, storage
 from . import libv2_records as rec
 from .fonts import font_format, font_names
 from .machine import STORAGE_WORDS, NotReady, make_below, make_folder, run_tool, storage_fails
@@ -578,9 +578,11 @@ def _run_ffmpeg_capturing(label: str, args: list[str], timeout: float | None = N
         raise PackageError(f"ffmpeg {label} ran over {timeout:.0f} s and was killed") from e
     if result.returncode != 0:
         stderr = (result.stderr or "").strip()
-        raise PackageError(
+        failed = PackageError(
             f"ffmpeg {label} exited {result.returncode}: {stderr[-1500:] or '(no stderr)'}"
         )
+        failed.wrote = args[-1]        # which disk a full one is (machine.check)
+        raise failed
 
 
 @dataclass
@@ -1358,11 +1360,13 @@ def _started_before(stage: Path, cutoff: float) -> bool:
 
 def _rmtree(path: Path) -> None:
     """shutil.rmtree that passes over what is gone already: the startup
-    sweep's thread and a run remove the same old staging folder."""
+    sweep's thread and a run remove the same old staging folder. On a storage
+    of several, its mark is read right before (storage.ensure)."""
     def failed(_function: object, _path: str, info: tuple) -> None:
         if not isinstance(info[1], FileNotFoundError):
             raise info[1]
 
+    storage.ensure()
     shutil.rmtree(path, onerror=failed)
 
 
@@ -1371,6 +1375,7 @@ def _remove(path: Path) -> bool:
         if path.is_dir() and not path.is_symlink():
             _rmtree(path)
         else:
+            storage.ensure()
             path.unlink(missing_ok=True)
     except OSError as e:
         log.warning("packager.remove_failed", path=str(path), error=str(e)[:200])
