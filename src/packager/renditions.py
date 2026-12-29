@@ -37,6 +37,7 @@ from typing import Any
 import structlog
 
 from . import libv2_records as rec
+from . import reasons
 from .machine import missed
 
 log = structlog.get_logger(__name__)
@@ -57,7 +58,11 @@ PACKAGE_EXTRA = "package the extra again (packageExtra)"
 class ContractError(RuntimeError):
     """renditions.json exists but can't be used (bad JSON, unknown
     version, v0 missing, made from another file). The package step fails
-    with this message."""
+    with this message, its report names `reason_code` (reasons)."""
+
+    def __init__(self, message: str, reason_code: str = reasons.OTHER) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
 
 
 class OtherFileError(ContractError):
@@ -143,9 +148,10 @@ def check_made_from(source: object, original: Path, remedy: str = REENCODE) -> N
         else:
             return
     except FileNotFoundError as e:
-        raise ContractError(f"source file missing: {original}") from e
+        raise ContractError(f"source file missing: {original}", reasons.FILE_MISSING) from e
     except OSError as e:
-        raise ContractError(f"source file unreadable: {original}: {e.strerror}") from e
+        raise ContractError(f"source file unreadable: {original}: {e.strerror}",
+                            reasons.FILE_UNREADABLE) from e
     raise OtherFileError(f"made from another file than {original.name} ({differs})", remedy)
 
 
@@ -177,7 +183,9 @@ def _from_contract(path: Path, inbox: Path, original: Path, remedy: str) -> Pack
         if not file.exists():
             missed(f"the rendition {listed} is not there", os.strerror(errno.ENOENT), file)
             if i == 0:
-                raise ContractError(f"top rendition missing: {file}")
+                # Without a file of its own the rung is the title's file.
+                raise ContractError(f"top rendition missing: {file}",
+                                    reasons.NOT_WHOLE if name else reasons.FILE_MISSING)
             # The title plays without a lower rung, so it is packaged; the
             # handoff stays (library.drop_handoff).
             log.warning("packager.contract.rung_missing", rung=rung.get("id"), path=str(file))

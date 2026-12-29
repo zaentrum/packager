@@ -66,7 +66,7 @@ import httpx
 import structlog
 
 from . import libv2_records as rec
-from . import mounts, names
+from . import mounts, names, reasons
 from . import storage as storages
 
 log = structlog.get_logger(__name__)
@@ -916,6 +916,7 @@ class KatalogClient:
         error: str | None = None,
         details: str | None = None,
         step: str = "package",
+        reason_code: str | None = None,
     ) -> bool | None:
         """Move the package step — or `step`, the takein step of a takein
         job — to `status`. The endpoint is idempotent via ON CONFLICT
@@ -923,9 +924,10 @@ class KatalogClient:
         best-effort: logged and swallowed, but for a title the catalog no
         longer knows, which is None. Any other status records what became
         of the title, and raises Unrecorded while the catalog has not taken
-        it; False when it refuses it for good."""
+        it; False when it refuses it for good. A status that ends the run
+        names its `reason_code`, any other none (reasons.check)."""
         return self._put_step(f"/api/analyze/items/{item_id}/steps/{step}", status, error, details,
-                              "package.step", item_id=item_id, step=step)
+                              reason_code, "package.step", item_id=item_id, step=step)
 
     def title_gone(self, item_id: str, *, step: str = "package") -> bool:
         """Whether the title was removed, asked right before a run puts what
@@ -960,8 +962,11 @@ class KatalogClient:
         return False
 
     def _put_step(self, path: str, status: str, error: str | None, details: str | None,
-                  event: str, **ids: str) -> bool | None:
+                  reason_code: str | None, event: str, **ids: str) -> bool | None:
+        reasons.check(status, reason_code)
         body: dict[str, Any] = {"status": status}
+        if reason_code is not None:
+            body["reasonCode"] = reason_code
         if error is not None:
             body["error"] = mounts.as_names(_sendable(error))[:500]
         if details is not None:
@@ -969,13 +974,13 @@ class KatalogClient:
         failure = status == "failed"
 
         def again() -> bool:
-            return self._put_step(path, status, error, details, event, **ids)
+            return self._put_step(path, status, error, details, reason_code, event, **ids)
 
         def unrecorded(reason: str, limited: bool) -> Unrecorded:
             def left_running() -> bool:
                 return self._put_step(path, "in_progress", None, (
                     f"failed, but the catalog did not record it ({reason}): the packager's log "
-                    f"says why"), event, **ids)
+                    f"says why"), None, event, **ids)
 
             return Unrecorded(reason, again, failure=failure, limited=limited,
                               error=body.get("error"), left_running=left_running)
@@ -1116,12 +1121,13 @@ class KatalogClient:
         *,
         error: str | None = None,
         details: str | None = None,
+        reason_code: str | None = None,
     ) -> bool:
         """Move an extra's package step to `status` (in_progress, done or
         failed), with the body an item's step takes; the catalog moves the
         extra's state with it. Answers and raises as upsert_step."""
         return self._put_step(f"/api/analyze/extras/{extra_id}/steps/package", status, error,
-                              details, "package.extra_step", extra_id=extra_id)
+                              details, reason_code, "package.extra_step", extra_id=extra_id)
 
     def extra_packaging_complete(self, extra_id: str, manifest: dict[str, Any]) -> Handover:
         """Hand the catalog an extra's package: its manifest, with the

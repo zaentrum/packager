@@ -39,10 +39,10 @@ def done(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     said: list[str] = []
     real = KatalogClient._put_step
 
-    def put_step(self, path, status, error, details, event, **ids):
+    def put_step(self, path, status, error, details, *args, **ids):
         if status == "done":
             said.append(details)
-        return real(self, path, status, error, details, event, **ids)
+        return real(self, path, status, error, details, *args, **ids)
 
     monkeypatch.setattr(KatalogClient, "_put_step", put_step)
     return said

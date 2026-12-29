@@ -738,7 +738,7 @@ def test_no_title_of_ten_partitions_is_given_up_for_a_restart(
     while waiting and now[0] < 9000:
         for message in list(waiting):
             n = message.partition()
-            messages.handle(message, partial(work, n), lambda _reason: None, alive)
+            messages.handle(message, partial(work, n), lambda _reason, **_kw: None, alive)
             if n in committed:
                 waiting.remove(message)
     assert sorted(built) == sorted(committed) == list(range(10))

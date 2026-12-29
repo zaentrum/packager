@@ -126,8 +126,8 @@ def _child(pipe: Any, job: Job, tmp: str) -> None:
         messages = worker.Messages(stub, _NoWait(), "packager.extra")
         work = partial(extras._handle_extra, job.id, job.envelope or {}, client, job.options)
 
-        def failed(reason: str) -> None:
-            client.upsert_extra_step(job.id, "failed", error=reason)
+        def failed(reason: str, *, reason_code: str) -> None:
+            client.upsert_extra_step(job.id, "failed", error=reason, reason_code=reason_code)
 
         alive = partial(extras._extra_alive, job.id, client)
         ids = {"extra_id": job.id}

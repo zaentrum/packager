@@ -245,7 +245,8 @@ def test_an_item_with_a_handoff_of_its_old_file_fails_the_step_and_is_acked(
         {path: {"id": ITEM, "type": "movie", "title": "Clip", "year": 2020,
                 "durationMs": 33_000, "path": str(new)},
          f"{path}/steps": {"itemId": ITEM, "steps": {"transcode": "done"}}})
-    assert writes == [("PUT", f"{path}/steps/package", {"status": "failed", "error": REFUSED})]
+    assert writes == [("PUT", f"{path}/steps/package",
+                       {"status": "failed", "reasonCode": "other", "error": REFUSED})]
     assert committed == [0]
     assert (inbox / "renditions.json").exists()  # as after any failed package step
 
@@ -262,8 +263,8 @@ def test_an_extra_with_a_handoff_of_its_old_file_fails_the_step_and_is_acked(
         {path: {"id": EXTRA, "type": "extra", "parentId": PARENT, "kind": "trailer",
                 "title": "Trailer", "language": "en", "path": str(new), "state": "transcoded",
                 "removedAt": None}})
-    assert writes == [("PUT", f"{path}/steps/package", {"status": "failed",
-                                                        "error": EXTRA_REFUSED})]
+    assert writes == [("PUT", f"{path}/steps/package",
+                       {"status": "failed", "reasonCode": "other", "error": EXTRA_REFUSED})]
     assert committed == [0]
     assert (inbox / "renditions.json").exists()
 

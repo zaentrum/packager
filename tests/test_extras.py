@@ -398,13 +398,15 @@ def test_an_extras_package_step() -> None:
 
     client = _client(handler)
     assert client.upsert_extra_step(EXTRA, "in_progress")
-    assert client.upsert_extra_step(EXTRA, "failed", error="x" * 600)
-    assert client.upsert_extra_step(EXTRA, "done", details="v=avc1.64001f a=1 subs=0 dur_s=1.2")
+    assert client.upsert_extra_step(EXTRA, "failed", error="x" * 600, reason_code="other")
+    assert client.upsert_extra_step(EXTRA, "done", details="v=avc1.64001f a=1 subs=0 dur_s=1.2",
+                                    reason_code="complete")
     step = f"/api/analyze/extras/{EXTRA}/steps/package"
     assert writes == [
         ("PUT", step, {"status": "in_progress"}),
-        ("PUT", step, {"status": "failed", "error": "x" * 500}),
-        ("PUT", step, {"status": "done", "details": "v=avc1.64001f a=1 subs=0 dur_s=1.2"}),
+        ("PUT", step, {"status": "failed", "reasonCode": "other", "error": "x" * 500}),
+        ("PUT", step, {"status": "done", "reasonCode": "complete",
+                       "details": "v=avc1.64001f a=1 subs=0 dur_s=1.2"}),
     ]
 
     def down(_request: httpx.Request) -> httpx.Response:
@@ -412,12 +414,14 @@ def test_an_extras_package_step() -> None:
 
     # The start is best effort; what became of the extra is owed.
     assert _client(down).upsert_extra_step(EXTRA, "in_progress") is False
-    for status in ("done", "failed"):
+    for status, code in (("done", "complete"), ("failed", "other")):
         with pytest.raises(Unrecorded, match="ConnectError"):
-            _client(down).upsert_extra_step(EXTRA, status)
+            _client(down).upsert_extra_step(EXTRA, status, reason_code=code)
         with pytest.raises(Unrecorded, match="http 500"):
-            _client(lambda _r: httpx.Response(500)).upsert_extra_step(EXTRA, status)
-        assert _client(lambda _r: httpx.Response(404)).upsert_extra_step(EXTRA, status) is False
+            _client(lambda _r: httpx.Response(500)).upsert_extra_step(EXTRA, status,
+                                                                      reason_code=code)
+        assert _client(lambda _r: httpx.Response(404)).upsert_extra_step(
+            EXTRA, status, reason_code=code) is False
 
 
 def test_an_extras_packaging_complete() -> None:
@@ -776,7 +780,7 @@ def test_a_run_that_fails_fails_the_step_and_keeps_the_handoff(
     broker, _calls = run(monkeypatch, [transcoded()], catalog, package=fails)
     assert catalog.writes == [
         ("PUT", STEP, {"status": "in_progress"}),
-        ("PUT", STEP, {"status": "failed",
+        ("PUT", STEP, {"status": "failed", "reasonCode": "other",
                        "error": "shaka-packager (media) exited 1: No space left on device"}),
     ]
     assert inbox.exists()
@@ -816,7 +820,8 @@ def test_an_extra_whose_file_is_gone_fails_without_a_run(
     catalog = Catalog("transcoded", path=gone)
     _broker, calls = run(monkeypatch, [transcoded()], catalog)
     assert calls == []
-    assert catalog.writes == [("PUT", STEP, {"status": "failed", "error": error + gone})]
+    assert catalog.writes == [("PUT", STEP, {"status": "failed", "reasonCode": "file-missing",
+                                             "error": error + gone})]
 
 
 def test_a_handoff_that_cannot_be_read_fails_without_a_run(
@@ -850,7 +855,8 @@ def test_what_an_extras_manifest_names_it_after(
         assert kwargs["manifest_extra"] == manifest_extra
     else:
         assert calls == []
-        assert catalog.writes == [("PUT", STEP, {"status": "failed", "error": error})]
+        assert catalog.writes == [("PUT", STEP, {"status": "failed", "reasonCode": "other",
+                                                 "error": error})]
 
 
 # --------------------------------------------------------------------- main

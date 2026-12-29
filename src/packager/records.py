@@ -26,6 +26,7 @@ from typing import Any
 import structlog
 
 from . import libv2_records as rec
+from . import reasons
 from .katalog import ExtraLibrary, ItemLibrary
 from .machine import run_tool
 from .packager import (
@@ -79,7 +80,8 @@ def probe_original(path: Path) -> OriginalProbe:
     that failed is waited for (NotReady)."""
     raw = _probe_verbatim(path)
     if not isinstance(raw, dict):
-        raise PackageError(f"ffprobe can't read the original {path.name}, so it gets no record")
+        raise PackageError(f"ffprobe can't read the original {path.name}, so it gets no record",
+                           reasons.unread(path))
     try:
         heads = rec.attachment_heads(str(path), raw)
     except rec.AttachmentTimeout as e:

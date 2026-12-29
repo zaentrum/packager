@@ -577,7 +577,8 @@ def test_a_blocked_item_fails_with_the_catalogs_words(binaries: Binaries, share:
     record["library"] = {"contract": 1, "blocked": reason}
     catalog = Catalog()
     run(record, catalog)
-    assert catalog.written == [("failed", {"error": reason, "step": "package"})]
+    assert catalog.written == [("failed", {"error": reason, "step": "package",
+                                           "reason_code": "other"})]
     assert binaries.builds == 0 and not share.lib.joinpath("movies").exists()
 
 

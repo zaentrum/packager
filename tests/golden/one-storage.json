@@ -370,6 +370,7 @@
    "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
    {
     "details": "v=hvc1.2.4.L120.B0 a=1 subs=1 dur_s=N st_lift=0 st_keep=1 st_skip=0",
+    "reasonCode": "complete",
     "status": "done"
    }
   ],
@@ -670,6 +671,7 @@
    "/api/analyze/extras/16aa63f3-3333-4c4d-8e5f-60718293a4b5/steps/package",
    {
     "details": "v=hvc1.2.4.L120.B0 a=1 subs=0 dur_s=N st_lift=0 st_keep=1 st_skip=0",
+    "reasonCode": "complete",
     "status": "done"
    }
   ],
@@ -728,6 +730,7 @@
    "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
    {
     "error": "transcoder handoff: unreadable renditions.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+    "reasonCode": "other",
     "status": "failed"
    }
   ]
@@ -771,6 +774,7 @@
    "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
    {
     "error": "the transcode step is done, but its handoff is in neither {tmp}\u2026",
+    "reasonCode": "other",
     "status": "failed"
    }
   ]
@@ -1153,6 +1157,7 @@
    "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
    {
     "details": "v=hvc1.2.4.L120.B0 a=1 subs=1 dur_s=N vr=2 st_lift=0 st_keep=1 st_skip=0",
+    "reasonCode": "complete",
     "status": "done"
    }
   ],
@@ -1470,6 +1475,7 @@
    "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
    {
     "details": "v=hvc1.2.4.L120.B0 a=1 subs=1 dur_s=N st_lift=0 st_keep=1 st_skip=0",
+    "reasonCode": "complete",
     "status": "done"
    }
   ],
@@ -1542,6 +1548,7 @@
    "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
    {
     "error": "source file missing: {tmp}/katalog/.work/incoming/Sintel (2010)/gone.mkv",
+    "reasonCode": "file-missing",
     "status": "failed"
    }
   ]
@@ -1968,6 +1975,7 @@
    "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/takein",
    {
     "details": "original=original.mkv dur_s=N",
+    "reasonCode": "complete",
     "status": "done"
    }
   ],
@@ -2343,6 +2351,7 @@
    "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
    {
     "details": "v=hvc1.2.4.L120.B0 a=1 subs=1 dur_s=N st_lift=0 st_keep=1 st_skip=0",
+    "reasonCode": "complete",
     "status": "done"
    }
   ],
@@ -2648,6 +2657,7 @@
    "/api/analyze/items/f001aeff-9c18-4183-b51b-51403af2515e/steps/package",
    {
     "error": "[Errno 5] Input/output error: '{tmp}\u2026",
+    "reasonCode": "other",
     "status": "failed"
    }
   ]

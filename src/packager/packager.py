@@ -84,7 +84,7 @@ from typing import Any, TypeVar
 
 import structlog
 
-from . import cutoff, fragments, hdr10, hls, measured, mounts, regions, storage
+from . import cutoff, fragments, hdr10, hls, measured, mounts, reasons, regions, storage
 from . import libv2_records as rec
 from .fonts import font_format, font_names
 from .machine import (
@@ -466,7 +466,12 @@ TRICKPLAY_GRID_ROWS = 10
 
 class PackageError(RuntimeError):
     """Raised when a packaging job fails. The message is written to
-    .failed so operators can see what went wrong."""
+    .failed so operators can see what went wrong, `reason_code` into the
+    step's report (reasons)."""
+
+    def __init__(self, message: str, reason_code: str = reasons.OTHER) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
 
 
 class TitleGone(Exception):
@@ -524,8 +529,8 @@ class _ToolFailed(PackageError):
     """A tool that failed twice on a file the storage gives: it can't read
     it (`why`)."""
 
-    def __init__(self, what: str, why: str) -> None:
-        super().__init__(f"{what}: {why}")
+    def __init__(self, what: str, why: str, reason_code: str = reasons.OTHER) -> None:
+        super().__init__(f"{what}: {why}", reason_code)
         self.why = why
 
 
@@ -554,7 +559,7 @@ def _by_tool(what: str, path: Path, run: Callable[[], T]) -> T:
             why = _tool_said(e)
             _blame(what, why, path)
             if last:
-                raise _ToolFailed(what, why) from e
+                raise _ToolFailed(what, why, reasons.unread(path)) from e
             log.warning("packager.tool.retry", what=what, path=str(path), error=why[-300:])
     raise AssertionError("unreached")
 
@@ -575,6 +580,12 @@ def _in_time(what: str, path: Path, run: Callable[[], T]) -> Callable[[], T]:
     return once
 
 
+def _exit_code(reads: Iterable[Path]) -> str:
+    """The reason code of a tool's run that ended with a fault: a file it read
+    is gone, or the tool failed."""
+    return reasons.FILE_MISSING if any(map(reasons.gone, reads)) else reasons.ENCODE_FAILED
+
+
 def _run_ffmpeg_capturing(label: str, args: list[str], timeout: float | None = None) -> None:
     """Run an ffmpeg invocation capturing stderr so failures surface
     the actual diagnostic instead of the bare exit code.
@@ -593,11 +604,13 @@ def _run_ffmpeg_capturing(label: str, args: list[str], timeout: float | None = N
         result = run_tool(args, reads=reads, capture_output=True, text=True, encoding="utf-8",
                           errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
     except subprocess.TimeoutExpired as e:
-        raise PackageError(f"ffmpeg {label} ran over {timeout:.0f} s and was killed") from e
+        raise PackageError(f"ffmpeg {label} ran over {timeout:.0f} s and was killed",
+                           reasons.TIMED_OUT) from e
     if result.returncode != 0:
         stderr = (result.stderr or "").strip()
         failed = PackageError(
-            f"ffmpeg {label} exited {result.returncode}: {stderr[-1500:] or '(no stderr)'}"
+            f"ffmpeg {label} exited {result.returncode}: {stderr[-1500:] or '(no stderr)'}",
+            _exit_code(reads),
         )
         failed.wrote = args[-1]        # which disk a full one is (machine.check)
         raise failed
@@ -785,7 +798,7 @@ def _inputs_of(source_path: str, inputs: PackageInputs | None) -> PackageInputs:
         inputs = PackageInputs(video=[VideoInput("v0", Path(source_path))], kind="original")
     src = inputs.primary.path
     if not src.exists():
-        raise PackageError(f"source not found: {src}")
+        raise PackageError(f"source not found: {src}", reasons.FILE_MISSING)
     return inputs
 
 
@@ -1229,7 +1242,8 @@ def _verify_staged(stage: Path, manifest: dict[str, Any] | None = None) -> None:
         names = list(missing)
         raise PackageError(
             f"package incomplete, not swapped in: {len(names)} missing: "
-            + ", ".join(names[:5]) + (", ..." if len(names) > 5 else "")
+            + ", ".join(names[:5]) + (", ..." if len(names) > 5 else ""),
+            reasons.NOT_WHOLE,
         )
 
 
@@ -1421,21 +1435,25 @@ def _write_failed(out_root: Path, error: Exception) -> None:
 
 
 def _ffprobe(path: Path) -> _Probe:
-    out = run_tool(
-        [
-            "ffprobe",
-            "-v", "error",
-            "-print_format", "json",
-            "-show_format",
-            "-show_streams",
-            str(path),
-        ],
-        reads=(path,),
-        capture_output=True,
-        check=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    try:
+        out = run_tool(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-print_format", "json",
+                "-show_format",
+                "-show_streams",
+                str(path),
+            ],
+            reads=(path,),
+            capture_output=True,
+            check=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.CalledProcessError as e:
+        e.reason_code = reasons.unread(path)  # ffprobe refuses the file
+        raise
     raw = json.loads(out.stdout)
     fmt = raw.get("format", {})
     duration_ms = int(float(fmt.get("duration", "0")) * 1000)
@@ -1711,7 +1729,8 @@ def _check_left_out(
     kept = [s for s in original.audio if s.get("index") not in left_out]
     if kept and not packaged.audio:
         had = ", ".join(_heard(_track_language(s)) for s in original.audio)
-        raise PackageError(f"the package has no sound and its source has ({had}): {remedy}")
+        raise PackageError(f"the package has no sound and its source has ({had}): {remedy}",
+                           reasons.NOT_WHOLE)
     named = {(s.get("codec_name"), s.get("channels")) for s in original.audio
              if s.get("index") in left_out and s.get("channels")}
     if ([s.get("codec_name") for s in packaged.audio] != [s.get("codec_name") for s in kept]
@@ -1719,7 +1738,8 @@ def _check_left_out(
                    and (a.get("codec_name"), a.get("channels")) in named
                    for a, b in zip(packaged.audio, kept, strict=True))):
         raise PackageError("v0's sound tracks are not the original's without those the handoff "
-                           f"leaves out ({len(packaged.audio)} against {len(kept)}): {remedy}")
+                           f"leaves out ({len(packaged.audio)} against {len(kept)}): {remedy}",
+                           reasons.NOT_WHOLE)
 
 
 # The tags that name no language: undetermined, and no linguistic content
@@ -4289,7 +4309,8 @@ def _extract_together(src: Path, subs_dir: Path, sidecars: list[_Sidecar],
             (subs_dir / name).unlink(missing_ok=True)
         log.warning("packager.subs.one_pass_timeout", tracks=len(sidecars),
                     timeout_s=round(timeout))
-        raise PackageError(f"the subtitles' extraction ran over {round(timeout)} s: killed") from e
+        raise PackageError(f"the subtitles' extraction ran over {round(timeout)} s: killed",
+                           reasons.TIMED_OUT) from e
     except OSError as e:
         result = subprocess.CompletedProcess(args, -1, "", str(e))
     stderr = (result.stderr or "").strip()
@@ -4867,7 +4888,8 @@ def _looked_at(f: _SubtitleFile, *, again: bool = False) -> _SubtitleFile:
                 _pause(_SECOND_LOOK_SECONDS)     # what refuses may be changing
             return _looked_at(f, again=True)
         if e.errno not in _NOT_THERE:
-            raise PackageError(f"a subtitle file can't be read: {e.strerror}: {f.path}") from e
+            raise PackageError(f"a subtitle file can't be read: {e.strerror}: {f.path}",
+                               reasons.FILE_UNREADABLE) from e
         missed("a subtitle file is not there", str(e), f.path)
         log.warning("packager.subtitle_file.not_found", path=str(f.path))
         return replace(f, unread=e.strerror, gone=True)
@@ -4882,7 +4904,7 @@ def _one_file(f: _SubtitleFile, error: OSError, what: str = "a subtitle file",
     be read."""
     if _alone.pop(f.path, 0) >= _ALONE_LOOKS:
         raise PackageError(f"{what} can't be read for 10 minutes while {beside} can: "
-                           f"{error.strerror}: {f.path}") from error
+                           f"{error.strerror}: {f.path}", reasons.FILE_UNREADABLE) from error
     return _unreadable(f, error, what)
 
 
@@ -5049,7 +5071,8 @@ def _convert_subtitle_file(f: _SubtitleFile, target: Path, utf8: Path,
     read them (_looked_at). Raises OSError or PackageError."""
     f = _looked_at(f)
     if f.data is None:
-        raise PackageError(f.unread or "not read")
+        raise PackageError(f.unread or "not read",
+                           reasons.FILE_MISSING if f.gone else reasons.FILE_UNREADABLE)
     raw = f.data
     utf8.write_text(_as_ffmpeg_reads(_subtitle_text(raw, f.language)), encoding="utf-8")
     _run_ffmpeg_capturing(f"subtitle file {f.path.name}", [
@@ -5577,7 +5600,8 @@ def _run_shaka(cmd: list[str], cwd: Path, label: str) -> None:
         if _REFUSED_START in result.stderr:
             said = ("the picture begins before the film's start in a way that can't be "
                     f"packaged: check or replace the original ({said})")
-        raise PackageError(said)
+        inputs = [cwd / d.split(",", 1)[0][3:] for d in cmd if d.startswith("in=")]
+        raise PackageError(said, _exit_code(inputs))
     log.info("packager.shaka.done", label=label, elapsed_s=round(time.monotonic() - t0, 1))
 
 
@@ -5875,7 +5899,7 @@ def _check_lengths(
                 looked[path, zero] = _source_packets(
                     path, zero, partial(_listed, recording=recording))
             except _ToolFailed as e:
-                raise PackageError(f"{e}: {mend}") from e
+                raise PackageError(f"{e}: {mend}", e.reason_code) from e
         listed = looked[path, zero]
         whole = probe.duration_ms / 1000
         # An MPEG stream's length counts from its first time, which a
@@ -5896,7 +5920,8 @@ def _check_lengths(
         if (why := _stops_short(probe, stream, kind, listed, holder, path)) is not None:
             _blame("the package is shorter than its source", "", path)
             raise PackageError(f"the package is shorter than its source: {name} holds "
-                               f"{got:.1f} s of {expected:.1f} s ({why}): {mend}")
+                               f"{got:.1f} s of {expected:.1f} s ({why}): {mend}",
+                               reasons.NOT_WHOLE)
         if listed.end - counted >= whole - _may_lack(whole):
             expected = reach
             if (got >= length - _may_lack(length)
@@ -5905,7 +5930,7 @@ def _check_lengths(
                 continue
         _blame("the package is shorter than its source", "", path)
         raise PackageError(f"the package is shorter than its source: {name} holds {got:.1f} s "
-                           f"of {expected:.1f} s: {mend}")
+                           f"of {expected:.1f} s: {mend}", reasons.NOT_WHOLE)
 
 
 def _check_not_longer(playlist: Path, probe: _Probe, zero: float) -> None:
@@ -5921,7 +5946,8 @@ def _check_not_longer(playlist: Path, probe: _Probe, zero: float) -> None:
     if got > expected + _may_lack(said):
         raise PackageError(
             f"the package is longer than its source: {playlist.parent.name} holds {got:.1f} s, "
-            f"the file states {expected:.1f} s: check or replace the original, or convert it")
+            f"the file states {expected:.1f} s: check or replace the original, or convert it",
+            reasons.NOT_WHOLE)
 
 
 def _check_whole(original: Path, files: list[Path], remedy: str) -> None:
@@ -5945,7 +5971,7 @@ def _check_whole(original: Path, files: list[Path], remedy: str) -> None:
                         + (remedy if remedy == PACKAGE_EXTRA else "package it again"))))
         _blame("the source is cut off", "", path)
         raise PackageError(f"the source is cut off: {of} ends {lacks} bytes before its "
-                           f"container says it does: {mend}")
+                           f"container says it does: {mend}", reasons.FILE_UNREADABLE)
 
 
 def _reach(
@@ -6145,7 +6171,7 @@ def _check_against_original(
         _blame("the package is shorter than its source", "", original)
         raise PackageError(f"the package is shorter than its source: {labels[name]} holds "
                            f"{end_of(name) if holds is None else holds:.1f} s of {of}{why}: "
-                           f"{remedy}")
+                           f"{remedy}", reasons.NOT_WHOLE)
 
     def timed(what: str, run: Callable[[], T]) -> T:
         return _by_tool(what, original, _in_time(what, original, run))
@@ -6176,7 +6202,8 @@ def _check_against_original(
     sound = [s for s in probe.audio if s.get("index") not in inputs.sound_left_out]
     if own and sound and not top.probe.audio:
         had = ", ".join(_heard(_track_language(s)) for s in probe.audio)
-        raise PackageError(f"the package has no sound and its source has ({had}): {remedy}")
+        raise PackageError(f"the package has no sound and its source has ({had}): {remedy}",
+                           reasons.NOT_WHOLE)
 
     zero = _zero_of("normalize" if top.rung.timeline == "normalize" else "offset",
                     inputs.timestamp_offset, probe)
@@ -6246,7 +6273,7 @@ def _check_against_original(
             _blame("the package is shorter than its source", "", original)
             raise PackageError(f"the package is shorter than its source: {labels[name]} holds "
                                f"{end_of(name):.1f} s ({why}): check or replace the original, "
-                               f"then {remedy}")
+                               f"then {remedy}", reasons.NOT_WHOLE)
         if want is not None and (got[name] >= want - _may_lack(want)
                                  or end_of(name) >= want - _may_lack(want)):
             log.info("packager.lengths.original", rendition=name, seconds=round(got[name], 3),

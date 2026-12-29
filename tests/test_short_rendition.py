@@ -279,6 +279,7 @@ def test_a_best_rendition_shorter_than_the_original_is_refused(run: _Run) -> Non
         run.check(_probe(), v0=15.0, a0=30.0)
     assert str(refused.value) == ("the package is shorter than its source: v0 (180p) holds 15.0 s "
                                   "of 30.0 s: re-encode it")
+    assert refused.value.reason_code == "not-whole"
     assert run.decoded == [(0, "v", 16.0, False)]          # from where it ends
 
 
@@ -524,7 +525,7 @@ def test_a_title_is_run_three_times_for_a_read_out_of_time_and_then_fails(run: _
         run.check(_probe(video=30), v0=15.0, a0=30.0)
 
     while not failed and len(runs) < 20:
-        messages.handle(msg, work, failed.append)
+        messages.handle(msg, work, lambda reason, *, reason_code: failed.append(reason))
     assert len(runs) == 3 and len(tries) == 3
     assert "check the original and its storage" in failed[0]
 

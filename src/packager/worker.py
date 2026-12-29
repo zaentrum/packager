@@ -78,12 +78,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 import structlog
 
-from . import apart, library, mounts, names
+from . import apart, library, mounts, names, reasons
 from . import storage as storages
 from .events import (
     build_consumer,
@@ -226,6 +226,20 @@ class _Wait:
     unseen: bool = False    # a look at what it waits for raised, and that was said
 
 
+class Failed(Protocol):
+    """Records on a job's own step that it could not be done, why, and the
+    reason's code."""
+
+    def __call__(self, reason: str, *, reason_code: str) -> object: ...
+
+
+def _given_up_code(error: Unavailable | Unrecorded) -> str:
+    """The reason code of a message that was waited on for too long, or met its
+    wait too often: a read out of its time is timed-out."""
+    slow = isinstance(error, NotReady) and error.slow
+    return reasons.TIMED_OUT if slow else reasons.OTHER
+
+
 class Messages:
     """What a consumer loop does with each message, and what it keeps of
     those it takes up again. `event` begins the names it logs by."""
@@ -251,7 +265,7 @@ class Messages:
         # The process of a message's run, for a title on a storage of several.
         self.runs = apart.Runs()
 
-    def handle(self, msg: Any, work: Callable[[], object], failed: Callable[[str], object],
+    def handle(self, msg: Any, work: Callable[[], object], failed: Failed,
                alive: Callable[[bool], tuple[str, bool]] = lambda _first: ("", True),
                **ids: str) -> None:
         """_try, and the two ends a title on a storage of several has besides:
@@ -269,7 +283,7 @@ class Messages:
             self._again(msg)
 
     def _try(self, place: tuple[int, int, bytes], msg: Any, work: Callable[[], object],
-             failed: Callable[[str], object], alive: Callable[[bool], tuple[str, bool]],
+             failed: Failed, alive: Callable[[bool], tuple[str, bool]],
              ids: dict[str, str]) -> None:
         """Do the message's `work`, or send what it is still owed, and commit
         it once the catalog has what became of it. Until then it stays
@@ -320,10 +334,11 @@ class Messages:
                     # for it; only the failure is still owed.
                     whose = "packager" if isinstance(e, NotReady) else "catalog"
                     log.error(f"{self._event}.{whose}.given_up", **ids, reason=e.reason)
-                    self._fail(place, failed, f"{whose}: {e.reason}", ids)
+                    self._fail(place, failed, f"{whose}: {e.reason}", ids,
+                               reason_code=_given_up_code(e))
             except Refused as e:
                 log.error(f"{self._event}.catalog.refused", **ids, reason=e.reason)
-                self._fail(place, failed, f"catalog: {e.reason}", ids)
+                self._fail(place, failed, f"catalog: {e.reason}", ids, reason_code=reasons.OTHER)
             except (storages.Waits, apart.Again):
                 raise
             except Exception as e:
@@ -332,7 +347,7 @@ class Messages:
                 # a poison loop (reprocessing wouldn't help).
                 log.exception(f"{self._event}.process_unexpected", **ids,
                               error=mounts.as_names(str(e))[:300])
-                self._fail(place, failed, f"worker bug: {e}", ids)
+                self._fail(place, failed, f"worker bug: {e}", ids, reason_code=reasons.OTHER)
         except NotReady as e:
             # No title could be packaged now. The work waits, and is not even
             # tried, until the machine can do it.
@@ -423,12 +438,12 @@ class Messages:
                 raise NotReady("no memory", limited=True) from e
             raise
 
-    def _fail(self, place: tuple[int, int, bytes], failed: Callable[[str], object],
-              reason: str, ids: dict[str, str]) -> None:
+    def _fail(self, place: tuple[int, int, bytes], failed: Failed, reason: str,
+              ids: dict[str, str], *, reason_code: str) -> None:
         # Owed from here on, whatever comes of sending it, with a wait of its
         # own for a catalog's 500.
         reason = mounts.as_names(reason)      # before it is cut: names, then the length
-        self._owed[place] = lambda: failed(reason[:500])
+        self._owed[place] = lambda: failed(reason[:500], reason_code=reason_code)
         self._errored.pop(place, None)
         try:
             self._owed[place]()
@@ -621,7 +636,7 @@ def _unplaced(item: ClaimedItem, client: KatalogClient, step: str) -> bool:
         _waits(item.id, client, step, storages.WAITS_AWAY)
     else:
         log.warning("packager.item.name_refused", item_id=item.id, reason=fault.answer)
-        _run_failed(item.id, client, unusable(fault), step=step)
+        _run_failed(item.id, client, unusable(fault), reason_code=reasons.OTHER, step=step)
     return True
 
 
@@ -692,7 +707,7 @@ def _package_one(
 ) -> None:
     if item.library_error is not None:
         log.warning("packager.item.library_refused", item_id=item.id, error=item.library_error)
-        _run_failed(item.id, client, item.library_error)
+        _run_failed(item.id, client, item.library_error, reason_code=reasons.OTHER)
         return
     if item.library is not None:
         _process_library(item, client, options)
@@ -704,7 +719,7 @@ def _package_one(
     except ContractError as e:
         check(e, _built_in(item))
         log.warning("packager.item.bad_handoff", item_id=item.id, error=str(e))
-        _run_failed(item.id, client, f"transcoder handoff: {e}")
+        _run_failed(item.id, client, f"transcoder handoff: {e}", reason_code=e.reason_code)
         return
     library.check_seen(inputs, inbox, {inbox: handoff})
     if inputs.kind == "original" and client.get_steps(item.id).get(TRANSCODE_STEP) == "done":
@@ -714,7 +729,7 @@ def _package_one(
         log.warning("packager.item.handoff_missing", item_id=item.id)
         _run_failed(item.id, client, (
             f"the transcode step is done, but its handoff is not in {inbox}: "
-            f"transcode the item again"))
+            f"transcode the item again"), reason_code=reasons.OTHER)
         return
     effective_path = str(inputs.primary.path)
     log.info(
@@ -735,7 +750,7 @@ def _package_one(
         msg = f"source file missing: {effective_path}"
         check(None, _built_in(item), back=partial(os.path.exists, effective_path))
         log.warning("packager.item.missing_file", item_id=item.id, path=effective_path)
-        _run_failed(item.id, client, msg)
+        _run_failed(item.id, client, msg, reason_code=reasons.FILE_MISSING)
         return
 
     # Fetch the language whitelist + anime fallback at claim time so
@@ -794,7 +809,7 @@ def _package_one(
         # ops can see why it failed without grepping pod logs.
         log.exception("packager.item.failed", item_id=item.id,
                       error=mounts.as_names(str(e))[:300])
-        _run_failed(item.id, client, str(e))
+        _run_failed(item.id, client, str(e), reason_code=_run_code(e, effective_path))
         return
 
     # `package_item` returns the manifest dict on success and raises on
@@ -859,10 +874,12 @@ def _item_result(
             # The title is gone: there is nothing to record a failure on.
             log.warning("packager.item.gone", item_id=item_id, step=step)
             return
-        _run_failed(item_id, client, f"packaging-complete: {handed.error}", step=step)
+        _run_failed(item_id, client, f"packaging-complete: {handed.error}",
+                    reason_code=reasons.OTHER, step=step)
 
     def done() -> bool:
-        if leave_step or client.upsert_step(item_id, "done", details=details, step=step):
+        if leave_step or client.upsert_step(item_id, "done", details=details, step=step,
+                                            reason_code=reasons.COMPLETE):
             return True
         log.error("packager.item.step_refused", item_id=item_id, step=step)
         return False
@@ -912,7 +929,7 @@ def _process_library(
     if not library.restore_original(staging):
         check(None, _built_in(item))
         log.error("packager.item.original_in_staging", item_id=item.id, staging=str(staging))
-        _run_failed(item.id, client, library.kept(staging))
+        _run_failed(item.id, client, library.kept(staging), reason_code=reasons.OTHER)
         return
     original = library.original_at(item)
     handoffs = {p: library.handoff_id(p) for p in (Path(lib.inbox_dir), legacy_inbox)}
@@ -921,7 +938,7 @@ def _process_library(
     except ContractError as e:
         check(e, _built_in(item))
         log.warning("packager.item.bad_handoff", item_id=item.id, error=str(e))
-        _run_failed(item.id, client, f"transcoder handoff: {e}")
+        _run_failed(item.id, client, f"transcoder handoff: {e}", reason_code=e.reason_code)
         return
     library.check_seen(inputs, inbox, handoffs)
     handoff = handoffs[inbox] if inbox is not None else None
@@ -941,7 +958,7 @@ def _process_library(
             msg = (f"transcoder handoff: {inputs.passed_over}: {REENCODE} (the transcode step is "
                    f"done, and the only handoff is the old one in {legacy_inbox})")
         log.warning("packager.item.handoff_missing", item_id=item.id)
-        _run_failed(item.id, client, msg)
+        _run_failed(item.id, client, msg, reason_code=reasons.OTHER)
         return
     effective_path = str(inputs.primary.path)
     log.info("packager.item.start", item_id=item.id, title=item.title, type=item.type,
@@ -950,7 +967,8 @@ def _process_library(
     if not os.path.exists(effective_path):
         check(None, _built_in(item), back=partial(os.path.exists, effective_path))
         log.warning("packager.item.missing_file", item_id=item.id, path=effective_path)
-        _run_failed(item.id, client, f"source file missing: {effective_path}")
+        _run_failed(item.id, client, f"source file missing: {effective_path}",
+                    reason_code=reasons.FILE_MISSING)
         return
 
     settings = client.settings()
@@ -974,7 +992,7 @@ def _process_library(
         check(e, _built_in(item))
         log.exception("packager.item.failed", item_id=item.id,
                       error=mounts.as_names(str(e))[:300])
-        _run_failed(item.id, client, str(e))
+        _run_failed(item.id, client, str(e), reason_code=_run_code(e, effective_path))
         return
     seconds = round(time.monotonic() - t0, 2)
 
@@ -1005,7 +1023,7 @@ def _process_library(
         elif newer.library is not None and newer.library.build.version_id == lib.build.version_id:
             _run_failed(item.id, client, (
                 f"version {lib.build.version_id} is of an earlier encode, and the record "
-                f"still names it as the one to build"))
+                f"still names it as the one to build"), reason_code=reasons.OTHER)
         else:
             _process_one(newer, client, options)
 
@@ -1075,7 +1093,8 @@ def _process_takein(item: ClaimedItem, client: KatalogClient) -> None:
 def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
     if item.library_error is not None:
         log.warning("packager.takein.library_refused", item_id=item.id, error=item.library_error)
-        _run_failed(item.id, client, item.library_error, step=TAKEIN_STEP)
+        _run_failed(item.id, client, item.library_error, reason_code=reasons.OTHER,
+                    step=TAKEIN_STEP)
         return
     lib = item.library
     if lib is not None and library.recorded_takein(lib):
@@ -1096,7 +1115,8 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
     if not library.restore_original(staging):
         check(None, _built_in(item))
         log.error("packager.item.original_in_staging", item_id=item.id, staging=str(staging))
-        _run_failed(item.id, client, library.kept(staging), step=TAKEIN_STEP)
+        _run_failed(item.id, client, library.kept(staging), reason_code=reasons.OTHER,
+                    step=TAKEIN_STEP)
         return
     original = library.original_at(item)
     log.info("packager.takein.start", item_id=item.id, title=item.title, type=item.type,
@@ -1104,7 +1124,8 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
     if not os.path.exists(original):
         check(None, _built_in(item), back=partial(os.path.exists, original))
         log.warning("packager.item.missing_file", item_id=item.id, path=original)
-        _run_failed(item.id, client, f"source file missing: {original}", step=TAKEIN_STEP)
+        _run_failed(item.id, client, f"source file missing: {original}",
+                    reason_code=reasons.FILE_MISSING, step=TAKEIN_STEP)
         return
 
     if client.upsert_step(item.id, "in_progress", step=TAKEIN_STEP) is None:
@@ -1124,7 +1145,8 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
         check(e, _built_in(item))
         log.exception("packager.takein.failed", item_id=item.id,
                       error=mounts.as_names(str(e))[:300])
-        _run_failed(item.id, client, str(e), step=TAKEIN_STEP)
+        _run_failed(item.id, client, str(e), reason_code=_run_code(e, original),
+                    step=TAKEIN_STEP)
         return
     seconds = round(time.monotonic() - t0, 2)
     payload = library.version_payload(lib, placed,
@@ -1144,7 +1166,16 @@ def _take_one_in(item: ClaimedItem, client: KatalogClient) -> None:
                  step=TAKEIN_STEP)()
 
 
-def _fail_item(item_id: str, client: KatalogClient, step: str, reason: str) -> None:
+def _run_code(e: BaseException, source: str) -> str:
+    """The reason code of a run that `e` ended: file-missing where the read of
+    `source`, the file it packages, found none, else what `e` says."""
+    if isinstance(e, FileNotFoundError) and e.filename and str(e.filename) == source:
+        return reasons.FILE_MISSING
+    return reasons.code_of(e)
+
+
+def _fail_item(item_id: str, client: KatalogClient, step: str, reason: str, *,
+               reason_code: str) -> None:
     """Record that an item's job could not be done, on its own step. Not on
     one that is finished already, where the catalog can say: a failure over
     it would send the item again, its handoff gone."""
@@ -1159,7 +1190,7 @@ def _fail_item(item_id: str, client: KatalogClient, step: str, reason: str) -> N
     if status in FINISHED_STATUSES:
         log.info("packager.item.already_done", item_id=item_id, status=status, step=step)
         return
-    client.upsert_step(item_id, "failed", error=reason, step=step)
+    client.upsert_step(item_id, "failed", error=reason, step=step, reason_code=reason_code)
 
 
 def own_failure(record: Callable[[], object], error: str) -> None:
@@ -1181,11 +1212,13 @@ def own_failure(record: Callable[[], object], error: str) -> None:
 
 
 def _run_failed(
-    item_id: str, client: KatalogClient, reason: str, *, step: str = PACKAGE_STEP,
+    item_id: str, client: KatalogClient, reason: str, *, reason_code: str,
+    step: str = PACKAGE_STEP,
 ) -> None:
     """A run of an item failed: own_failure, on its step."""
     reason = mounts.as_names(reason)[:500]
-    own_failure(partial(_fail_item, item_id, client, step, reason), reason)
+    own_failure(partial(_fail_item, item_id, client, step, reason, reason_code=reason_code),
+                reason)
 
 
 def reported(word: str, waiting: str | None, runs: str,

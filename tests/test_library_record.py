@@ -342,10 +342,11 @@ def test_a_step_is_written_to_its_own_path(step: str | None, path: str) -> None:
 
     client = _client(handler)
     if step is None:
-        client.upsert_step(ITEM, "done", details="v=hvc1")
+        client.upsert_step(ITEM, "done", details="v=hvc1", reason_code="complete")
     else:
-        client.upsert_step(ITEM, "done", details="v=hvc1", step=step)
-    assert sent == [("PUT", path, {"status": "done", "details": "v=hvc1"})]
+        client.upsert_step(ITEM, "done", details="v=hvc1", step=step, reason_code="complete")
+    assert sent == [("PUT", path, {"status": "done", "reasonCode": "complete",
+                                   "details": "v=hvc1"})]
 
 
 def test_a_package_may_take_the_catalog_longer_than_any_other_call() -> None:
@@ -364,7 +365,7 @@ def test_a_package_may_take_the_catalog_longer_than_any_other_call() -> None:
     client.extra_packaging_complete(EXTRA, {})
     client.get_steps(ITEM)
     client.settings()
-    client.upsert_step(ITEM, "done")
+    client.upsert_step(ITEM, "done", reason_code="complete")
     assert reads == {
         f"POST /api/items/{ITEM}/packaging-complete": 600.0,
         f"POST /api/extras/{EXTRA}/packaging-complete": 600.0,

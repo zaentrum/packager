@@ -129,6 +129,26 @@ Nothing else waits. What the packager itself can't send (a value JSON has no
 form for) fails the step at once, and the next event goes on; a failure that
 can't be sent either is one log line, `packager.failure_unsendable`.
 
+### Why a run ended
+
+A report that ends a `package` or `takein` step, or an extra's, says why in
+`reasonCode`, beside `status`, `error` and `details`. The `in_progress` report
+names none. The text is for people; the code is one of these:
+
+| `status` | `reasonCode` | When |
+| --- | --- | --- |
+| `done` | `complete` | packaged, or taken in |
+| `failed` | `file-missing` | a file the run needs is not there, at its start or during it |
+| `failed` | `file-unreadable` | it is there and can't be read, or is cut off |
+| `failed` | `disc-image` | the file that can't be read is a disc image (`.iso`, `.img`) |
+| `failed` | `encode-failed` | a tool ended with a fault or made no progress |
+| `failed` | `not-whole` | what was made does not hold what the source holds: its length, its sound, its renditions |
+| `failed` | `timed-out` | a tool, or a read, ran over its time |
+| `failed` | `other` | anything else |
+
+What waits (no room, a storage that is away, a catalog that does not answer)
+ends nothing and names no code until it is given up.
+
 ### When the packager can't work
 
 What keeps every title from being packaged fails none of them. After a run

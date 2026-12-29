@@ -79,7 +79,7 @@ from typing import Any
 import structlog
 
 from . import libv2_records as rec
-from . import mounts, records, storage
+from . import mounts, reasons, records, storage
 from .katalog import (
     _UUID,
     ADD,
@@ -1028,7 +1028,7 @@ def _stage_version(
         _verify_staged(vstage, package)
         problem = verify_chain(vstage, VERSION_RECORD)
         if problem is not None:
-            raise PackageError(f"the staged version is not whole: {problem}")
+            raise PackageError(f"the staged version is not whole: {problem}", reasons.NOT_WHOLE)
 
         note_missing(staging, built.missing, built.lacks)
         if not _into_the_record(item, lib, staging, of, gone):
@@ -1330,7 +1330,7 @@ def _named_copies(sdir: Path, doc: Any) -> dict[str, str]:
 
 def _must_be_whole(sdir: Path) -> None:
     if (fault := _source_fault(sdir)) is not None:
-        raise _Moved(f"sources/{sdir.name} is not whole: {fault}")
+        raise _Moved(f"sources/{sdir.name} is not whole: {fault}", reasons.NOT_WHOLE)
 
 
 def _mend(sdir: Path, staged: Path, mine: tuple[bytes, bytes]) -> None:
@@ -1537,7 +1537,7 @@ def _add_package(
         _verify_staged(vstage, package)
         problem = verify_chain(vstage, VERSION_RECORD)
         if problem is not None:
-            raise PackageError(f"the staged package is not whole: {problem}")
+            raise PackageError(f"the staged package is not whole: {problem}", reasons.NOT_WHOLE)
         if gone():
             raise TitleGone(item.id)
         _done_over_a_whole_record(vid, sdir)
@@ -1711,7 +1711,7 @@ def _add_into(vstage: Path, vdir: Path, version: bytes, names: list[str]) -> Non
         problem = verify_chain(vdir, VERSION_RECORD)
         if problem is not None:
             raise PackageError(f"versions/{vdir.name} with its package added is not whole: "
-                               f"{problem}")
+                               f"{problem}", reasons.NOT_WHOLE)
     except Exception:
         for src, dst in reversed(moved) if storage.current is None else ():
             try:
@@ -2045,7 +2045,7 @@ def _done_over_a_whole_record(version_id: str, sdir: Path) -> None:
         _waits(sdir)
     if (fault := _source_fault(sdir)) is not None:
         raise PackageError(f"the source of versions/{version_id}, sources/{sdir.name}, "
-                           f"is not whole: {fault}")
+                           f"is not whole: {fault}", reasons.NOT_WHOLE)
 
 
 def _version_there(item: ClaimedItem, files: list[_SubtitleFile]) -> Placed:
@@ -2058,7 +2058,7 @@ def _version_there(item: ClaimedItem, files: list[_SubtitleFile]) -> Placed:
     problem = verify_chain(vdir, VERSION_RECORD)
     if problem is not None:
         raise PackageError(f"versions/{vid} is there but not a whole version ({problem}): "
-                           f"a version folder is never written over")
+                           f"a version folder is never written over", reasons.NOT_WHOLE)
     try:
         version = json.loads((vdir / VERSION_RECORD).read_text())
         body = (vdir / PACKAGE_RECORD).read_bytes()
@@ -2292,7 +2292,7 @@ def package_extra(
         _verify_staged(xstage, package)
         problem = verify_chain(xstage, EXTRA_RECORD, rec.EXTRA_DIRS)
         if problem is not None:
-            raise PackageError(f"the staged extra is not whole: {problem}")
+            raise PackageError(f"the staged extra is not whole: {problem}", reasons.NOT_WHOLE)
         note_missing(staging, built.missing, built.lacks)
         if gone():
             raise TitleGone(extra.id)
@@ -2321,7 +2321,7 @@ def _extra_there(extra: ClaimedExtra) -> Placed:
     problem = verify_chain(xdir, EXTRA_RECORD, rec.EXTRA_DIRS)
     if problem is not None:
         raise PackageError(f"extras/{extra.id} is there but not a whole extra ({problem}): "
-                           f"an extra's folder is never written over")
+                           f"an extra's folder is never written over", reasons.NOT_WHOLE)
     try:
         doc = json.loads((xdir / EXTRA_RECORD).read_text())
         body = (xdir / PACKAGE_RECORD).read_bytes()
