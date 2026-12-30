@@ -277,14 +277,17 @@ read or remuxed. The title is packaged without it and plays, and the step's
 details name it (`missing=v1`). One of a codec the layout does not take is left
 out by rule and lacks nothing; a missing top rendition fails the step.
 
-Only what is broken in itself is left out: a lower rendition, a subtitle or the
-scrub pictures. Where the tool had no room or could not write, or was killed
-from outside (by a signal such as `SIGKILL` or `SIGTERM`; a crash such as
-`SIGSEGV` counts as the file's), the step fails and the catalog tries it again;
-with the folder where runs build still short of room, the event waits instead,
-and so it does where there is no memory ("When the packager can't work"). A
-subtitle track's own run that the packager ends for running over its time still
-costs that track alone.
+Only what is broken in itself is left out: a lower rendition, a subtitle, the
+scrub pictures or a font. Where the tool had no room or could not write (it says
+so, or the folder it wrote to takes no file after the run), or was killed from
+outside (by a signal such as `SIGKILL` or `SIGTERM`; a crash such as `SIGSEGV`
+counts as the file's), the step fails. The catalog tries a failed step again, 3
+attempts in a row by default (`KATALOG_RETRY_MAX_ATTEMPTS`), after which it
+stays failed until someone retries it. With the folder where runs build still
+short of room, the event waits instead, and so it does where there is no memory
+or no process to be had ("When the packager can't work"). A subtitle track's or
+a font run that the packager ends for running over its time still costs that
+alone.
 
 On library v2 the run's sentinel keeps what its package
 lacks, so that a later run asks the same; a sentinel of an older packager does

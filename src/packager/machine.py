@@ -280,12 +280,12 @@ def _check_storage(error: BaseException | None, full: bool, folders: tuple[Path,
         raise NotReady("the storage was away", moment=True) from error
     if _on_temporary(error):
         return
-    if (full or _no_room_for(folders)) and (
+    if (full or no_room_for(folders)) and (
             any(getattr(e, "no_room", False) for e in _chain(error)) or _short_of_room()):
         raise storage.NoRoom from error
 
 
-def _no_room_for(folders: Iterable[Path]) -> bool:
+def no_room_for(folders: Iterable[Path]) -> bool:
     why = _unwritable(folders, 0)
     return why is not None and any(words in why for words in _NO_ROOM)
 
@@ -347,7 +347,7 @@ def check(error: BaseException | None, *folders: Path,
         # What the storage has room for is asked already (_check_storage): a
         # write it still refuses is over a quota, and that fails the title.
         return _unwritable((temporary,), ROOM_BYTES if full else 0) or (
-            None if _no_room_for(folders) else _unwritable(folders, 0))
+            None if no_room_for(folders) else _unwritable(folders, 0))
 
     if (why := still()) is not None:
         raise NotReady(why, still, full=full) from error

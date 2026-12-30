@@ -9,6 +9,7 @@ with and say."""
 from __future__ import annotations
 
 import errno
+import json
 import os
 import signal
 import subprocess
@@ -39,6 +40,19 @@ MACHINE = {
     "killed": (-signal.SIGKILL, ""),
     "stopped": (255, ""),
 }
+
+# What ffmpeg, mkvextract and shaka-packager 3.4 were seen to say of a full disk
+# and of a broken input, with their exit codes.
+MKV_ABORT = ("terminate called after throwing an instance of 'mtx::mm_io::read_write_x'\n"
+             "  what():  reading from/writing to the file error\n")
+MKV_PROGRESS = ("Extracting track 1 with the CodecID 'S_VOBSUB' to the file '0.sub'. "
+                "Container format: VobSubs\nProgress: 100%\n")
+MKV_REFUSED = ("Error: (mkvextract) The file 'a.mkv' could not be opened for reading: "
+               "Not a valid Matroska file (no EBML head found).\n")
+SHAKA_FULL = ("E1230 packager_main.cc:629] Packaging Error: 8 (PARSER_FAILURE): "
+              "Cannot parse media file subs/0.vtt\n")
+SHAKA_REFUSED = ("E1230 packager_main.cc:629] Packaging Error: 3 (INVALID_ARGUMENT): "
+                 "Failed to detect the container type.\n")
 
 
 @pytest.fixture
@@ -187,23 +201,128 @@ def test_67_a_part_that_is_broken_in_itself_is_left_out(
     assert make(tmp_path) == lacked
 
 
-@pytest.mark.parametrize("code", [2, -signal.SIGKILL], ids=["no-room", "killed"])
-def test_67_vobsubs_of_a_run_the_machine_ended_are_not_taken(
-    code: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """mkvextract writes as it reads: what it leaves of a pair is cut off."""
-    ident = ('{"container": {"recognized": true, "type": "Matroska"}, "tracks": '
-             '[{"id": 1, "properties": {"codec_id": "S_VOBSUB"}}]}')
+def _disk_is_full(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """No file can be written in `folder` or below it from now on."""
+    real = tempfile.TemporaryFile
+
+    def temporary(*args, **kwargs):
+        if Path(kwargs.get("dir") or "/").is_relative_to(folder):
+            raise OSError(errno.ENOSPC, NO_ROOM)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", temporary)
+
+
+def _mkvextract(monkeypatch: pytest.MonkeyPatch, code: int, out: str, err: str,
+                sizes: tuple[int, int], then: Callable[[], None] = lambda: None) -> None:
+    """mkvextract writes a .idx and a .sub of `sizes` bytes and ends so."""
+    ident = json.dumps({"container": {"recognized": True, "type": "Matroska"},
+                        "tracks": [{"id": 1, "properties": {"codec_id": "S_VOBSUB"}}]})
 
     def run(args, **kwargs):
         if args[0] == "mkvmerge":
             return subprocess.CompletedProcess(args, 0, ident, "")
-        for name in ("0.idx", "0.sub"):
-            (Path(kwargs["cwd"]) / name).write_bytes(b"cut")
-        return subprocess.CompletedProcess(
-            args, code, f"Error: {NO_ROOM}" if code > 0 else "", "")
+        for name, size in zip(("0.idx", "0.sub"), sizes, strict=True):
+            (Path(kwargs["cwd"]) / name).write_bytes(b"#" * size)
+        then()
+        return subprocess.CompletedProcess(args, code, out, err)
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(pk.shutil, "which", lambda name: name)
+
+
+@pytest.mark.parametrize(("code", "out", "err", "sizes", "full"), [
+    (-signal.SIGABRT, MKV_PROGRESS, MKV_ABORT, (0, 16384), True),
+    (-signal.SIGABRT, MKV_PROGRESS, MKV_ABORT, (0, 16384), False),
+    (-signal.SIGKILL, MKV_PROGRESS, "", (275, 2048), False),
+    (0, MKV_PROGRESS, "", (0, 2048), True),
+    (0, MKV_PROGRESS, "", (100, 2048), True),
+], ids=["abort-full", "abort-write", "killed", "ends-0-empty-full", "ends-0-cut-off-full"])
+def test_67_vobsubs_of_a_run_the_machine_ended_are_not_taken(
+    code: int, out: str, err: str, sizes: tuple[int, int], full: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """mkvextract writes as it reads: what it leaves of a pair is cut off."""
+    _mkvextract(monkeypatch, code, out, err, sizes,
+                lambda: _disk_is_full(monkeypatch, tmp_path) if full else None)
     with pytest.raises(pk.PackageError):
         _track(tmp_path, "dvd_subtitle")
+
+
+@pytest.mark.parametrize(("code", "out", "err"), [
+    (2, MKV_REFUSED, ""),
+    (-signal.SIGABRT, MKV_PROGRESS, ""),
+], ids=["refused", "crashed"])
+def test_67_vobsubs_mkvextract_can_t_read_are_left_out_without_a_pair(
+    code: int, out: str, err: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mkvextract(monkeypatch, code, out, err, (275, 2048))
+    assert _track(tmp_path, "dvd_subtitle") == ["sub0"]
+    assert list((tmp_path / "subs").iterdir()) == []
+
+
+# ----------------------------------------------------- the text renditions
+
+def _rendition(tmp_path: Path) -> dict:
+    (tmp_path / "subs").mkdir()
+    (tmp_path / "subs" / "0.vtt").write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello.\n")
+    entry = {"id": "sub0", "path": "subs/0.vtt", "format": "webvtt", "language": "eng",
+             "title": "", "visible": True, "forced": False, "default": False}
+    pk._package_text_tracks([entry], tmp_path, 6)
+    return entry
+
+
+def test_67_a_text_rendition_on_a_full_disk_fails_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """shaka-packager doesn't say that the disk is full."""
+    _ends(monkeypatch, 2, SHAKA_FULL)
+    _disk_is_full(monkeypatch, tmp_path)
+    with pytest.raises(pk.PackageError, match=NO_ROOM):
+        _rendition(tmp_path)
+
+
+def test_67_a_text_rendition_shaka_refuses_is_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ends(monkeypatch, 2, SHAKA_REFUSED)
+    assert _rendition(tmp_path)["_no_rendition"]
+
+
+def test_67_a_text_rendition_without_a_process_to_be_had_is_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def run(args, **kwargs):
+        raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(NotReady):
+        _rendition(tmp_path)
+
+
+def test_67_a_255_that_says_not_permitted_is_no_kill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ends(monkeypatch, 255, f"Error opening input files: {os.strerror(errno.EPERM)}")
+    assert _file(tmp_path) == ["a.en.srt"]
+
+
+# ------------------------------------------------------------------- fonts
+
+@pytest.mark.parametrize("tool", ["ffprobe", "ffmpeg"])
+def test_67_fonts_of_a_killed_tool_fail_the_run(
+    tool: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    font = {"index": 2, "codec_type": "attachment", "extradata_size": 100,
+            "tags": {"mimetype": "font/ttf", "filename": "a.ttf"}}
+
+    def run(args, **kwargs):
+        if args[0] == "ffprobe" and tool == "ffmpeg":
+            return subprocess.CompletedProcess(args, 0, json.dumps({"streams": [font]}), "")
+        if kwargs.get("check"):
+            raise subprocess.CalledProcessError(-signal.SIGKILL, args, "", "")
+        return subprocess.CompletedProcess(args, -signal.SIGKILL, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(pk.PackageError, match="killed"):
+        pk._extract_fonts(_source(tmp_path), tmp_path / "subs", tmp_path)

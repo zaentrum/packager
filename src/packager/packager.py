@@ -94,6 +94,8 @@ from .machine import (
     make_below,
     make_folder,
     missed,
+    no_room_for,
+    out_of_memory,
     run_tool,
     storage_fails,
 )
@@ -532,32 +534,45 @@ _CANNOT_WRITE = tuple(os.strerror(n) for n in (errno.ENOSPC, errno.EDQUOT, errno
 # limit. A crash (SIGSEGV, SIGABRT) may be the file's doing.
 _KILLED = frozenset(-n for n in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGKILL,
                                  signal.SIGTERM, signal.SIGXCPU, signal.SIGXFSZ))
+# mkvextract's words as it aborts on a write (or a read) that failed.
+_MKV_IO_FAILED = "reading from/writing to the file error"
 
 
 def _blame_machine(what: str, run: Exception | subprocess.CompletedProcess,
                    wrote: Path | None = None) -> None:
     """Raise where a tool's run (what it raised, or what it ended with) failed
     for the machine's sake, before anything is left out of a package for it,
-    on one storage as on several: NotReady where there is no memory;
-    PackageError where the tool could not write (`wrote`: where to, for
-    machine.check) or was killed, so the step fails and is tried again.
-    Returns where the failure may be the file's."""
+    on one storage as on several: NotReady where there is no memory or no
+    process to be had; PackageError where the tool could not write or was
+    killed, so the step fails and is tried again. `wrote`: what it wrote,
+    for machine.check; a tool does not always say that the disk was full
+    (shaka-packager, mkvextract), so that folder is asked too. Returns where
+    the failure may be the file's."""
     out = [getattr(run, "stderr", None), getattr(run, "stdout", None)]
     cmd = getattr(run, "cmd", None) or getattr(run, "args", None) or [""]
     name = Path(str(cmd[0])).name
     if not name.startswith("mkv"):       # mkvtoolnix says its errors on stdout
         del out[1]
     said = "\n".join(t for t in out if isinstance(t, str)).strip() or str(run)
-    if os.strerror(errno.ENOMEM) in said:
+    if os.strerror(errno.ENOMEM) in said or (isinstance(run, OSError) and out_of_memory(run)):
         raise NotReady(f"{what}: no memory", limited=True)
-    if any(words in said for words in _CANNOT_WRITE):
-        failed = PackageError(f"{what}: {said[-500:]}")
+    why = None
+    if any(words in said for words in _CANNOT_WRITE) or (
+            name == "mkvextract" and _MKV_IO_FAILED in said):
+        why = said[-500:]
+    elif wrote is not None:
+        folder = wrote if wrote.is_dir() else wrote.parent
+        if folder.is_dir() and no_room_for((folder,)):
+            why = f"{os.strerror(errno.ENOSPC)}: {said[-300:]}"
+    if why is not None:
+        failed = PackageError(f"{what}: {why}")
         if wrote is not None:
             failed.wrote = str(wrote)
         raise failed
     code = getattr(run, "returncode", None)
-    # ffmpeg ends with 255 for a signal it catches.
-    if code in _KILLED or (code == 255 and name == "ffmpeg"):
+    # ffmpeg ends with 255 for a signal it catches, and for EPERM, which it says.
+    if code in _KILLED or (code == 255 and name == "ffmpeg"
+                           and os.strerror(errno.EPERM) not in said):
         raise PackageError(f"{what}: {name or 'the tool'} was killed (exit {code})",
                            reasons.ENCODE_FAILED)
 
@@ -4434,12 +4449,13 @@ def _extract_vobsubs(src: Path, subs_dir: Path, cs: list[_Sidecar],
     # Exit code 1 is mkvextract's warning: what it wrote is checked below.
     run = run_tool(["mkvextract", str(src), "tracks", *specs], reads=(src,), cwd=str(subs_dir),
                    capture_output=True, text=True)
-    # A run that ran out of room or was killed leaves pairs cut off.
-    if run.returncode not in (0, 1):
-        _blame_machine("the VobSub tracks can't be taken out", run, subs_dir)
+    # On a full disk it may end 0 with its files cut off, or abort: asked
+    # however it ends, and before anything of it is removed.
+    _blame_machine("the VobSub tracks can't be taken out", run, subs_dir)
     out: set[int] = set()
     for c, pair in attempted:
-        if all(p.is_file() and p.stat().st_size > 0 for p in pair):
+        # 1 is a warning; a run that ended otherwise gives no pair.
+        if run.returncode in (0, 1) and all(p.is_file() and p.stat().st_size > 0 for p in pair):
             out.add(c.index)
             continue
         failed(c, f"mkvextract exited {run.returncode}: {(run.stdout + run.stderr).strip()[-300:]}")
@@ -5344,6 +5360,8 @@ def _font_attachments(original: Path,
         heads = _by_tool(what, original, lambda: rec.attachment_heads(
             str(original), {"streams": attachments})) if attachments else {}
     except _ToolFailed as e:
+        if isinstance(e.__cause__, Exception):
+            _blame_machine(what, e.__cause__)
         log.warning("packager.fonts.probe_failed", path=str(original), error=e.why)
         left_out.append("unread")
         return []
@@ -5410,6 +5428,8 @@ def _extract_fonts(original: Path, subs_dir: Path, tmpdir: Path,
         short = [s for s in short if not whole(s)]
         if not short:
             break
+        if code != -1:          # -1: over its time (_dump_attachments)
+            _blame_machine("the original's fonts can't be taken out", result, tmpdir)
         _blame("the original's fonts can't be taken out", result.stderr or "", original)
     out: list[dict[str, Any]] = []
     for s in want:
@@ -6616,8 +6636,7 @@ def _package_text_tracks(
                 f"{rid}/playlist.m3u8", {})
             stats = hls.playlist_stats(out_root / "hls" / rid / "playlist.m3u8")
         except (PackageError, OSError, ValueError) as e:
-            _blame_machine(f"the subtitle rendition {rid} can't be made", e,
-                           out_root / "hls" / rid)
+            _blame_machine(f"the subtitle rendition {rid} can't be made", e, out_root)
             _blame_storage(f"the subtitle rendition {rid} can't be made", e,
                            out_root / entry["path"])
             log.warning("packager.subs.hls_failed", rendition=rid, error=str(e)[:300])
