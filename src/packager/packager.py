@@ -538,12 +538,17 @@ _KILLED = frozenset(-n for n in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, s
 _MKV_IO_FAILED = "reading from/writing to the file error"
 
 
+class _MachineFailed(PackageError):
+    """A tool's run that failed for the machine's sake (_blame_machine): what
+    goes on after a failure of the file's lets this one through."""
+
+
 def _blame_machine(what: str, run: Exception | subprocess.CompletedProcess,
                    wrote: Path | None = None) -> None:
     """Raise where a tool's run (what it raised, or what it ended with) failed
     for the machine's sake, before anything is left out of a package for it,
     on one storage as on several: NotReady where there is no memory or no
-    process to be had; PackageError where the tool could not write or was
+    process to be had; _MachineFailed where the tool could not write or was
     killed, so the step fails and is tried again. `wrote`: what it wrote,
     for machine.check; a tool does not always say that the disk was full
     (shaka-packager, mkvextract), so that folder is asked too. Returns where
@@ -554,7 +559,7 @@ def _blame_machine(what: str, run: Exception | subprocess.CompletedProcess,
     if not name.startswith("mkv"):       # mkvtoolnix says its errors on stdout
         del out[1]
     said = "\n".join(t for t in out if isinstance(t, str)).strip() or str(run)
-    if os.strerror(errno.ENOMEM) in said or (isinstance(run, OSError) and out_of_memory(run)):
+    if os.strerror(errno.ENOMEM) in said or (isinstance(run, BaseException) and out_of_memory(run)):
         raise NotReady(f"{what}: no memory", limited=True)
     why = None
     if any(words in said for words in _CANNOT_WRITE) or (
@@ -565,7 +570,7 @@ def _blame_machine(what: str, run: Exception | subprocess.CompletedProcess,
         if folder.is_dir() and no_room_for((folder,)):
             why = f"{os.strerror(errno.ENOSPC)}: {said[-300:]}"
     if why is not None:
-        failed = PackageError(f"{what}: {why}")
+        failed = _MachineFailed(f"{what}: {why}")
         if wrote is not None:
             failed.wrote = str(wrote)
         raise failed
@@ -573,8 +578,8 @@ def _blame_machine(what: str, run: Exception | subprocess.CompletedProcess,
     # ffmpeg ends with 255 for a signal it catches, and for EPERM, which it says.
     if code in _KILLED or (code == 255 and name == "ffmpeg"
                            and os.strerror(errno.EPERM) not in said):
-        raise PackageError(f"{what}: {name or 'the tool'} was killed (exit {code})",
-                           reasons.ENCODE_FAILED)
+        raise _MachineFailed(f"{what}: {name or 'the tool'} was killed (exit {code})",
+                             reasons.ENCODE_FAILED)
 
 
 class _ToolFailed(PackageError):
@@ -2256,7 +2261,8 @@ def _measure_loudness(path: Path, filters: str = "", *, true_peak: bool = False,
     """The loudness of an audio file's first stream, through `filters`
     first where there are any (ebur128's summary; its true peak only where
     asked, -inf else; its length from ffmpeg's last progress); None when it
-    can't be measured, or not within `timeout` seconds (the run killed)."""
+    can't be measured, or not within `timeout` seconds (the run killed). A
+    failure of the machine's raises (_blame_machine)."""
     meter = f"ebur128=peak={'true' if true_peak else 'none'}:framelog=quiet"
     args = ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-progress", "pipe:1",
             *_SIGNAL_INPUT, "-i", str(path), "-map", "0:a:0",
@@ -2265,8 +2271,11 @@ def _measure_loudness(path: Path, filters: str = "", *, true_peak: bool = False,
         result = run_tool(args, reads=(path,), capture_output=True, text=True, encoding="utf-8",
                           errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
+        _blame_machine("the loudness can't be measured", e)
         log.warning("packager.loudness.failed", path=str(path), error=str(e)[:200])
         return None
+    if result.returncode != 0:
+        _blame_machine("the loudness can't be measured", result)
     summary = result.stderr.rpartition("Summary:")[2]
     found = {key: pattern.search(summary) for key, pattern in _SUMMARY.items()}
     seconds = re.findall(r"^out_time_us=(\d+)$", result.stdout, re.M)
@@ -2326,7 +2335,8 @@ def _lift_makeup(signal: Path, gain: float, level: float, retime: bool = False,
     output split to both), and the make-up on the line between the two
     loudnesses that is at `level`, from none to twice the higher probe (a
     mix that would need more is one the limiter would flatten). None when
-    it can't be measured."""
+    it can't be measured; a failure of the machine's raises
+    (_blame_machine)."""
     graph = f"[0:a:0]{_lift_compressor(gain, level, retime)},asplit=2[p0][p1];" + ";".join(
         f"[p{n}]volume={makeup:.2f}dB,{_lift_limiter()},ebur128@probe{n}=peak=none"
         f":framelog=quiet[m{n}]" for n, makeup in enumerate(_LIFT_PROBES))
@@ -2337,8 +2347,11 @@ def _lift_makeup(signal: Path, gain: float, level: float, retime: bool = False,
         result = run_tool(args, reads=(signal,), capture_output=True, text=True, encoding="utf-8",
                           errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
+        _blame_machine("the lift's make-up can't be measured", e)
         log.warning("packager.loudness.failed", path=str(signal), error=str(e)[:200])
         return None
+    if result.returncode != 0:
+        _blame_machine("the lift's make-up can't be measured", result)
     found = [re.search(rf"\[ebur128@probe{n} @ [^]]*\] Summary:.*?\bI:\s+(-?[\d.]+) LUFS",
                        result.stderr, re.S) for n in range(2)]
     if result.returncode != 0 or not all(found):
@@ -2392,7 +2405,8 @@ def _audio_timing(path: Path, stream: str) -> dict[str, Any] | None:
             reads=(path,), capture_output=True, text=True, encoding="utf-8", errors="replace",
             check=True, stdin=subprocess.DEVNULL, timeout=120)
         streams = json.loads(out.stdout).get("streams") or []
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        _blame_machine("a stereo rendition's timing can't be read", e)
         return None
     return streams[0] if len(streams) == 1 else None
 
@@ -2436,8 +2450,9 @@ def _lift_stereo(probe: _Probe, signals: dict[int, Path], transmuxed: Path,
     written beside the transmux, by track (_lift_one: LIFTED and its MP4,
     KEPT or SKIPPED), _LIFT_WORKERS at once, each run within its timeout
     (_LIFT_TIMEOUT); the signals `lead` seconds later than the transmux
-    (_Origin.signal_args). A track whose lift fails, however it fails, keeps
-    the rendition it has (SKIPPED); each signal is removed once done, and an
+    (_Origin.signal_args). A track whose lift fails keeps the rendition it
+    has (SKIPPED), but for a failure of the machine's, which fails the run or
+    has it wait (_blame_machine); each signal is removed once done, and an
     MP4 not kept."""
     timeout = _LIFT_TIMEOUT + _LIFT_TIMEOUT_PER_SECOND * max(probe.duration_ms, 0) / 1000
 
@@ -2446,9 +2461,11 @@ def _lift_stereo(probe: _Probe, signals: dict[int, Path], transmuxed: Path,
         try:
             done = _lift_one(i, probe.audio[i], signal, transmuxed, target, timeout=timeout,
                              lead=lead)
-        except NotReady:        # a failing storage is waited for, not a lift's doing
+        except (NotReady, _MachineFailed):    # not a lift's doing
             raise
         except Exception as e:  # a failed lift costs its track the lift, never the package
+            _blame_machine(f"the stereo rendition of track {i} can't be lifted", e,
+                           signal.with_suffix(".mp4"))
             log.warning("packager.stereo.lift_failed", track=i,
                         error=f"{type(e).__name__}: {e}"[:300])
         finally:
@@ -5328,8 +5345,27 @@ def _attachment_name(stream: dict[str, Any]) -> str:
     return " ".join(name.split()) or f"stream{stream['index']}"
 
 
-def _font_attachments(original: Path,
-                      left_out: list[str] | None = None) -> list[dict[str, Any]]:
+def _head_again(what: str, original: Path, index: int, tmpdir: Path | None) -> bytes:
+    """The first bytes of an attachment that attachment_heads got none of,
+    which does not say why: taken out once more (_dump_attachments), into a
+    folder below `tmpdir`, by a run that does. b"" where the file does not
+    give them, or not in its time; a failure of the machine's raises
+    (_blame_machine), and so does a storage that fails the run (_blame)."""
+    with tempfile.TemporaryDirectory(dir=tmpdir) as folder:
+        path = Path(folder) / "head"
+        result = _dump_attachments(str(original), {index: path})
+        if result.returncode != -1:         # -1: over its time
+            _blame_machine(what, result, Path(folder))
+        if result.returncode != 0:
+            _blame(what, result.stderr or "", original)
+        if not path.is_file():
+            return b""
+        with path.open("rb") as f:
+            return f.read(rec.HEAD_BYTES)
+
+
+def _font_attachments(original: Path, left_out: list[str] | None = None,
+                      tmpdir: Path | None = None) -> list[dict[str, Any]]:
     """The font attachments of the original, as its source record reads
     them: each attachment stream the record logic calls a font
     (libv2_records.attachment_role: a MIME type in any of the words a
@@ -5341,7 +5377,8 @@ def _font_attachments(original: Path,
     libv2_records.HEAD_TIMEOUT), [] is returned and `left_out` given gets
     "unread": the package then carries none of its fonts, which its
     record's essence says. It gets the name of an attachment whose first
-    bytes it needs and can't have, too."""
+    bytes it needs and can't have, too (_head_again, which a failure of the
+    machine's raises out of)."""
     left_out = [] if left_out is None else left_out
 
     def probe() -> list[dict[str, Any]]:
@@ -5370,7 +5407,10 @@ def _font_attachments(original: Path,
         if (s["index"] not in heads and s.get("extradata_size") != 0
                 and rec.attachment_role(tags.get("mimetype"), tags.get("filename")) == "other"):
             _blame(what, "", original)
-            left_out.append(_attachment_name(s))
+            if head := _head_again(what, original, s["index"], tmpdir):
+                heads[s["index"]] = head
+            else:
+                left_out.append(_attachment_name(s))
     return [s for s in attachments if rec.norm_stream(s, heads.get(s["index"]))["role"] == "font"]
 
 
@@ -5396,7 +5436,7 @@ def _extract_fonts(original: Path, subs_dir: Path, tmpdir: Path,
     out are its own."""
     left_out = [] if left_out is None else left_out
     want = []
-    for s in _font_attachments(original, left_out):
+    for s in _font_attachments(original, left_out, tmpdir):
         if s.get("extradata_size") == 0:
             log.warning("packager.fonts.failed", index=s["index"],
                         error="the attachment holds no bytes")
