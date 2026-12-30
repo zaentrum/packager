@@ -63,6 +63,7 @@ import os
 import posixpath
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -525,6 +526,42 @@ def _blame_storage(what: str, error: Exception | str, *paths: Path) -> None:
         _blame(what, error if isinstance(error, str) else _tool_said(error), *paths)
 
 
+# A tool that could not write, in its words: no room, or nowhere to write to.
+_CANNOT_WRITE = tuple(os.strerror(n) for n in (errno.ENOSPC, errno.EDQUOT, errno.EROFS))
+# The signals that end a tool from outside: the kernel out of memory, a stop, a
+# limit. A crash (SIGSEGV, SIGABRT) may be the file's doing.
+_KILLED = frozenset(-n for n in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGKILL,
+                                 signal.SIGTERM, signal.SIGXCPU, signal.SIGXFSZ))
+
+
+def _blame_machine(what: str, run: Exception | subprocess.CompletedProcess,
+                   wrote: Path | None = None) -> None:
+    """Raise where a tool's run (what it raised, or what it ended with) failed
+    for the machine's sake, before anything is left out of a package for it,
+    on one storage as on several: NotReady where there is no memory;
+    PackageError where the tool could not write (`wrote`: where to, for
+    machine.check) or was killed, so the step fails and is tried again.
+    Returns where the failure may be the file's."""
+    out = [getattr(run, "stderr", None), getattr(run, "stdout", None)]
+    cmd = getattr(run, "cmd", None) or getattr(run, "args", None) or [""]
+    name = Path(str(cmd[0])).name
+    if not name.startswith("mkv"):       # mkvtoolnix says its errors on stdout
+        del out[1]
+    said = "\n".join(t for t in out if isinstance(t, str)).strip() or str(run)
+    if os.strerror(errno.ENOMEM) in said:
+        raise NotReady(f"{what}: no memory", limited=True)
+    if any(words in said for words in _CANNOT_WRITE):
+        failed = PackageError(f"{what}: {said[-500:]}")
+        if wrote is not None:
+            failed.wrote = str(wrote)
+        raise failed
+    code = getattr(run, "returncode", None)
+    # ffmpeg ends with 255 for a signal it catches.
+    if code in _KILLED or (code == 255 and name == "ffmpeg"):
+        raise PackageError(f"{what}: {name or 'the tool'} was killed (exit {code})",
+                           reasons.ENCODE_FAILED)
+
+
 class _ToolFailed(PackageError):
     """A tool that failed twice on a file the storage gives: it can't read
     it (`why`)."""
@@ -613,6 +650,7 @@ def _run_ffmpeg_capturing(label: str, args: list[str], timeout: float | None = N
             _exit_code(reads),
         )
         failed.wrote = args[-1]        # which disk a full one is (machine.check)
+        failed.cmd, failed.returncode = args, result.returncode      # _blame_machine
         raise failed
 
 
@@ -2700,7 +2738,8 @@ def _remux_video(
     one of `codecs`) is skipped (logged): the item still gets its top
     rendition. One that can't be read or remuxed is added to `missing`,
     as one whose file is not there is; one of another codec is left out by
-    rule, and is not."""
+    rule, and is not. A failure of the machine's leaves nothing out: it
+    fails the run, or has it wait (_blame_machine)."""
     def lost() -> None:
         if missing is not None:
             missing.append(rung.listed or rung.id)
@@ -2708,6 +2747,7 @@ def _remux_video(
     try:
         probe = _ffprobe(rung.path)
     except (subprocess.CalledProcessError, ValueError) as e:
+        _blame_machine(f"the rendition {rung.id} can't be read", e)
         _blame_storage(f"the rendition {rung.id} can't be read", e, rung.path)
         log.warning("packager.rung.probe_failed", rung=rung.id, error=str(e)[:300])
         lost()
@@ -2737,6 +2777,7 @@ def _remux_video(
     try:
         _run_copy(f"remux {rung.id}", args, rung_input, rung.path, target, probe)
     except PackageError as e:
+        _blame_machine(f"the rendition {rung.id} can't be remuxed", e, target)
         _blame_storage(f"the rendition {rung.id} can't be remuxed", e, rung.path)
         log.warning("packager.rung.remux_failed", rung=rung.id, error=str(e)[:300])
         lost()
@@ -4354,6 +4395,7 @@ def _extract_vobsubs(src: Path, subs_dir: Path, cs: list[_Sidecar],
                                     capture_output=True, text=True).stdout)
     except (subprocess.CalledProcessError, ValueError) as e:
         said = f"{getattr(e, 'stdout', '') or ''}{getattr(e, 'stderr', '') or ''}"
+        _blame_machine("the VobSub tracks can't be read", e)
         _blame("the VobSub tracks can't be read", said, src)
         for c in cs:
             failed(c, f"mkvmerge -J: {e}")
@@ -4392,6 +4434,9 @@ def _extract_vobsubs(src: Path, subs_dir: Path, cs: list[_Sidecar],
     # Exit code 1 is mkvextract's warning: what it wrote is checked below.
     run = run_tool(["mkvextract", str(src), "tracks", *specs], reads=(src,), cwd=str(subs_dir),
                    capture_output=True, text=True)
+    # A run that ran out of room or was killed leaves pairs cut off.
+    if run.returncode not in (0, 1):
+        _blame_machine("the VobSub tracks can't be taken out", run, subs_dir)
     out: set[int] = set()
     for c, pair in attempted:
         if all(p.is_file() and p.stat().st_size > 0 for p in pair):
@@ -4424,6 +4469,7 @@ def _extract_alone(src: Path, subs_dir: Path, c: _Sidecar, codec: str, timeout: 
         log.warning("packager.subs.failed", idx=c.index, codec=codec, error=str(e),
                     stderr=said[-500:] or None)
         target.unlink(missing_ok=True)
+        _blame_machine("a subtitle track can't be extracted", e, target)
         _blame("a subtitle track can't be extracted", said, src)
         return False
     except subprocess.TimeoutExpired:
@@ -4455,6 +4501,7 @@ def _extract_styled(src: Path, subs_dir: Path, c: _Sidecar, timeout: float,
         log.warning("packager.subs.styled_failed", idx=c.index, error=str(e),
                     stderr=said[-500:] or None)
         target.unlink(missing_ok=True)
+        _blame_machine("a subtitle script can't be copied", e, target)
         _blame("a subtitle script can't be copied", said, src)
         return False
     except subprocess.TimeoutExpired:
@@ -5034,6 +5081,7 @@ def _convert_subtitle_files(
             except PackageError as e:
                 target.unlink(missing_ok=True)
                 styled.unlink(missing_ok=True)
+                _blame_machine("a subtitle file can't be converted", e, target)
                 _blame("a subtitle file can't be converted", str(e), f.path)
                 if last:
                     log.warning("packager.subs.file_failed", idx=n, path=str(f.path),
@@ -5466,6 +5514,7 @@ def _generate_trickplay(src: Path, probe: _Probe, out_dir: Path) -> dict[str, An
         run_tool(args, reads=(src,), check=True, stdin=subprocess.DEVNULL, capture_output=True,
                  text=True, errors="replace")
     except subprocess.CalledProcessError as e:
+        _blame_machine("the scrub pictures can't be made", e, out_dir)
         _blame_storage("the scrub pictures can't be made", e, src)
         log.warning("packager.trickplay.failed", error=str(e),
                     stderr=(e.stderr or "").strip()[-500:] or None)
@@ -5601,7 +5650,9 @@ def _run_shaka(cmd: list[str], cwd: Path, label: str) -> None:
             said = ("the picture begins before the film's start in a way that can't be "
                     f"packaged: check or replace the original ({said})")
         inputs = [cwd / d.split(",", 1)[0][3:] for d in cmd if d.startswith("in=")]
-        raise PackageError(said, _exit_code(inputs))
+        failed = PackageError(said, _exit_code(inputs))
+        failed.cmd, failed.returncode = cmd, result.returncode       # _blame_machine
+        raise failed
     log.info("packager.shaka.done", label=label, elapsed_s=round(time.monotonic() - t0, 1))
 
 
@@ -6565,6 +6616,8 @@ def _package_text_tracks(
                 f"{rid}/playlist.m3u8", {})
             stats = hls.playlist_stats(out_root / "hls" / rid / "playlist.m3u8")
         except (PackageError, OSError, ValueError) as e:
+            _blame_machine(f"the subtitle rendition {rid} can't be made", e,
+                           out_root / "hls" / rid)
             _blame_storage(f"the subtitle rendition {rid} can't be made", e,
                            out_root / entry["path"])
             log.warning("packager.subs.hls_failed", rendition=rid, error=str(e)[:300])

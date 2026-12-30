@@ -275,10 +275,20 @@ handoff stays (`packager.inbox.kept`):
 For the third, a rendition is lacking when its file is not there, or can't be
 read or remuxed. The title is packaged without it and plays, and the step's
 details name it (`missing=v1`). One of a codec the layout does not take is left
-out by rule and lacks nothing; a missing top rendition fails the step. On
-library v2 the run's sentinel keeps what its package lacks, so that a later run
-asks the same; a sentinel of an older packager does not say, and its handoff
-stays.
+out by rule and lacks nothing; a missing top rendition fails the step.
+
+Only what is broken in itself is left out: a lower rendition, a subtitle or the
+scrub pictures. Where the tool had no room or could not write, or was killed
+from outside (by a signal such as `SIGKILL` or `SIGTERM`; a crash such as
+`SIGSEGV` counts as the file's), the step fails and the catalog tries it again;
+with the folder where runs build still short of room, the event waits instead,
+and so it does where there is no memory ("When the packager can't work"). A
+subtitle track's own run that the packager ends for running over its time still
+costs that track alone.
+
+On library v2 the run's sentinel keeps what its package
+lacks, so that a later run asks the same; a sentinel of an older packager does
+not say, and its handoff stays.
 
 To clear by hand one kept with `why` `the package lacks renditions it lists`
 or `nothing says the package holds every rendition it lists`, wait until the
