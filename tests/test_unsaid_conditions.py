@@ -131,7 +131,7 @@ def test_an_attachment_of_which_not_even_the_first_bytes_are_had_is_named(
     rig = _rig("item-v2", tmp_path, monkeypatch)
     said = _said(rig)
     monkeypatch.setitem(FONT, "tags", {})       # nothing says what it is
-    _fonts(monkeypatch)
+    _fonts(monkeypatch, dump=lambda: BROKEN)    # nor does a run give its bytes
     monkeypatch.setattr(rec, "attachment_heads", lambda *_args: {})
     rig.run()
     _went_well(rig)

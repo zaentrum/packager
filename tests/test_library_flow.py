@@ -70,7 +70,7 @@ class Binaries:
         monkeypatch.setattr(pk, "_generate_trickplay", self._sprites)
         monkeypatch.setattr(pk, "_run_ffmpeg_capturing", self._ffmpeg)
         # The stand-ins' originals are no films: their attachments, none.
-        monkeypatch.setattr(pk, "_font_attachments", lambda _original, _left_out=None: [])
+        monkeypatch.setattr(pk, "_font_attachments", lambda *_args: [])
         # And their playlists, no film's length (test_half_a_film,
         # test_short_rendition).
         monkeypatch.setattr(pk, "_check_lengths", lambda *_args: None)

@@ -278,7 +278,8 @@ details name it (`missing=v1`). One of a codec the layout does not take is left
 out by rule and lacks nothing; a missing top rendition fails the step.
 
 Only what is broken in itself is left out: a lower rendition, a subtitle, the
-scrub pictures or a font. Where the tool had no room or could not write (it says
+scrub pictures or a font. Nor is a lift of a stereo rendition's loudness
+that the machine fails passed over ("Loudness"). Where the tool had no room or could not write (it says
 so, or the folder it wrote to takes no file after the run), or was killed from
 outside (by a signal such as `SIGKILL` or `SIGTERM`; a crash such as `SIGSEGV`
 counts as the file's), the step fails. The catalog tries a failed step again, 3
@@ -1003,7 +1004,9 @@ case, 24-bit PCM and its frames: 1.06 GB an hour each;
 `packager.stereo.lift_skipped`): the folder is on the node's own file
 system, where the kubelet evicts pods under 10 % free. Every ffmpeg run of
 a lift has a timeout (10 min and twice the track's length); a lift that
-fails, however, or runs over leaves its track as it was. The 5.1
+fails or runs over leaves its track as it was, but for a failure of the
+machine's, which fails the step or has the event wait as for a rendition
+("What a package lacks"). The 5.1
 companions and the copied tracks are never touched. The `package` step's
 details say it for the tracks measured, each counted once: ` st_lift=`
 lifted, ` st_keep=` made as before on purpose (at the target or above, too
