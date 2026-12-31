@@ -2424,16 +2424,14 @@ def _stereo_signals(probe: _Probe, tmpdir: Path, target: float | None,
     """The signals written beside the transmux for the loudness, by track:
     of the tracks measured (_shown), with a target, and where the temp
     folder keeps the free space _SIGNAL_CODEC's comment says with an upper
-    bound of them written. None else, logged with the reason."""
+    bound of them written. None else, logged with the reason. A temp folder
+    that can't say what it has free raises, as the disk that failed
+    (machine.check)."""
     tracks = _shown(probe, visible, default)
     if target is None or not tracks:
         return {}
     bound = probe.duration_ms / 1000 * _SIGNAL_BYTES_PER_SECOND * len(tracks)
-    try:
-        usage = shutil.disk_usage(tmpdir)
-    except OSError as e:
-        log.warning("packager.stereo.lift_skipped", reason="temp space unknown", error=str(e)[:200])
-        return {}
+    usage = shutil.disk_usage(tmpdir)
     floor = max(_LIFT_TEMP_FLOOR, _LIFT_TEMP_SHARE * usage.total)
     reason = ("length unknown" if probe.duration_ms <= 0
               else "temp space" if usage.free - bound < floor else None)
@@ -2808,6 +2806,8 @@ def _remux_video(
     ]
     try:
         _run_copy(f"remux {rung.id}", args, rung_input, rung.path, target, probe)
+    except _MachineFailed:            # the look at a copy made through the head
+        raise
     except PackageError as e:
         _blame_machine(f"the rendition {rung.id} can't be remuxed", e, target)
         _blame_storage(f"the rendition {rung.id} can't be remuxed", e, rung.path)
@@ -3078,7 +3078,7 @@ def _head_copy_off(made: Path, probe: _Probe) -> str | None:
     """Why a copy made through the head is not kept, None where it is: its
     video not as long as the original's (within 0.1 %, at least 0.5 s). It
     sees a copy cut short or retimed, not one of the right length that
-    doesn't decode."""
+    doesn't decode. A failure of the machine's raises (_blame_machine)."""
     try:
         out = run_tool(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
@@ -3086,6 +3086,7 @@ def _head_copy_off(made: Path, probe: _Probe) -> str | None:
             capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL, timeout=120)
         streams = json.loads(out.stdout).get("streams") or []
     except (OSError, ValueError, subprocess.SubprocessError) as e:
+        _blame_machine("the copy can't be probed", e)
         return f"the copy can't be probed: {str(e)[:200]}"
     if len(streams) != 1:
         return "the copy has no video stream"
@@ -3381,7 +3382,7 @@ def _parameter_sets_in_band_only(path: Path, stream_index: int | None) -> bool:
 def _codec_private(path: Path, stream_index: int | None) -> bytes | None:
     """A stream's extradata (a Matroska CodecPrivate, an MP4 sample entry's
     record), as ffprobe dumps it; None without one, or when it can't be
-    read."""
+    read. A failure of the machine's raises (_blame_machine)."""
     try:
         out = run_tool(
             ["ffprobe", "-v", "error", "-select_streams",
@@ -3391,6 +3392,7 @@ def _codec_private(path: Path, stream_index: int | None) -> bytes | None:
             capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL, timeout=120)
         streams = json.loads(out.stdout).get("streams") or []
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as e:
+        _blame_machine("a stream's decoder configuration can't be read", e)
         log.warning("packager.extradata_probe_failed", path=str(path), error=str(e)[:200])
         return None
     if len(streams) != 1 or not isinstance(streams[0], dict):
@@ -5345,11 +5347,11 @@ def _attachment_name(stream: dict[str, Any]) -> str:
     return " ".join(name.split()) or f"stream{stream['index']}"
 
 
-def _head_again(what: str, original: Path, index: int, tmpdir: Path | None) -> bytes:
+def _head_again(what: str, original: Path, index: int, tmpdir: Path | None) -> bytes | None:
     """The first bytes of an attachment that attachment_heads got none of,
     which does not say why: taken out once more (_dump_attachments), into a
     folder below `tmpdir`, by a run that does. b"" where the file does not
-    give them, or not in its time; a failure of the machine's raises
+    give them, None where not in its time; a failure of the machine's raises
     (_blame_machine), and so does a storage that fails the run (_blame)."""
     with tempfile.TemporaryDirectory(dir=tmpdir) as folder:
         path = Path(folder) / "head"
@@ -5359,9 +5361,30 @@ def _head_again(what: str, original: Path, index: int, tmpdir: Path | None) -> b
         if result.returncode != 0:
             _blame(what, result.stderr or "", original)
         if not path.is_file():
-            return b""
+            return None if result.returncode == -1 else b""
         with path.open("rb") as f:
             return f.read(rec.HEAD_BYTES)
+
+
+def _heads_again(what: str, original: Path, streams: list[dict[str, Any]],
+                 heads: dict[int, bytes], tmpdir: Path | None = None,
+                 ) -> list[tuple[dict[str, Any], bool]]:
+    """Read once more (_head_again) the first bytes of each attachment of
+    `streams` that needs them to tell its role and that `heads`, what
+    attachment_heads got, has none of; they are put into `heads`. Returns
+    the attachments still without, each with whether its read ran over its
+    time."""
+    without = []
+    for s in streams:
+        tags = s.get("tags") or {}
+        if (s["index"] not in heads and s.get("extradata_size") != 0
+                and rec.attachment_role(tags.get("mimetype"), tags.get("filename")) == "other"):
+            _blame(what, "", original)
+            if head := _head_again(what, original, s["index"], tmpdir):
+                heads[s["index"]] = head
+            else:
+                without.append((s, head is None))
+    return without
 
 
 def _font_attachments(original: Path, left_out: list[str] | None = None,
@@ -5402,15 +5425,8 @@ def _font_attachments(original: Path, left_out: list[str] | None = None,
         log.warning("packager.fonts.probe_failed", path=str(original), error=e.why)
         left_out.append("unread")
         return []
-    for s in attachments:
-        tags = s.get("tags") or {}
-        if (s["index"] not in heads and s.get("extradata_size") != 0
-                and rec.attachment_role(tags.get("mimetype"), tags.get("filename")) == "other"):
-            _blame(what, "", original)
-            if head := _head_again(what, original, s["index"], tmpdir):
-                heads[s["index"]] = head
-            else:
-                left_out.append(_attachment_name(s))
+    left_out += [_attachment_name(s) for s, _ in
+                 _heads_again(what, original, attachments, heads, tmpdir)]
     return [s for s in attachments if rec.norm_stream(s, heads.get(s["index"]))["role"] == "font"]
 
 

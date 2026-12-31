@@ -288,7 +288,9 @@ stays failed until someone retries it. With the folder where runs build still
 short of room, the event waits instead, and so it does where there is no memory
 or no process to be had ("When the packager can't work"). A subtitle track's or
 a font run that the packager ends for running over its time still costs that
-alone.
+alone. The same holds for what a run reads before it decides: an HEVC stream's
+decoder configuration, the check of a copy made through a head, and, for the
+source record, an attachment's first bytes.
 
 On library v2 the run's sentinel keeps what its package
 lacks, so that a later run asks the same; a sentinel of an older packager does
@@ -1002,7 +1004,8 @@ title's when the temp folder would keep less than 30 GB and 12 % of its
 file system free with an upper bound of the signals written (FLAC's worst
 case, 24-bit PCM and its frames: 1.06 GB an hour each;
 `packager.stereo.lift_skipped`): the folder is on the node's own file
-system, where the kubelet evicts pods under 10 % free. Every ffmpeg run of
+system, where the kubelet evicts pods under 10 % free. A temp folder that
+can't say what it has free fails the step, or has the event wait. Every ffmpeg run of
 a lift has a timeout (10 min and twice the track's length); a lift that
 fails or runs over leaves its track as it was, but for a failure of the
 machine's, which fails the step or has the event wait as for a rendition
@@ -1123,7 +1126,9 @@ first bytes (`HEAD_TIMEOUT`, 120 s): a font probe, read or run that fails
 twice or runs over twice leaves the package without the fonts, named; a
 read that runs over while the source record is made gives the original no
 record that time (the title fails, logged), as what the attachment is can't
-be told. No other attachment is taken: a cover is a picture, an NFO is
+be told. An attachment that read gave no first bytes of is read once more: a
+tool the machine fails there fails the step or has the event wait, and one over
+its time gives the original no record either. No other attachment is taken: a cover is a picture, an NFO is
 text.
 
 What a client sees is what it saw: the subtitle entry stays the WebVTT

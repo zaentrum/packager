@@ -271,9 +271,7 @@ def test_the_floor_is_30_gb_on_a_small_file_system_and_12_percent_on_a_large_one
     assert pk._stereo_signals(probe, tmp_path, -20.0, None) == {}
 
 
-def test_no_signals_without_a_target_a_length_or_the_temp_folders_size(monkeypatch,
-                                                                       tmp_path: Path,
-                                                                       space) -> None:
+def test_no_signals_without_a_target_or_a_length(tmp_path: Path, space) -> None:
     probe = pk._Probe(container="mov", duration_ms=60_000, video={}, audio=[_s(2, "stereo")],
                       subtitles=[])
     assert pk._stereo_signals(probe, tmp_path, None, None) == {}
@@ -281,15 +279,8 @@ def test_no_signals_without_a_target_a_length_or_the_temp_folders_size(monkeypat
     with capture_logs() as logs:
         assert pk._stereo_signals(pk._Probe("mov", 0, {}, probe.audio, []), tmp_path, -20.0,
                                   None) == {}
-
-        def fails(path):
-            raise OSError("gone")
-
-        monkeypatch.setattr(shutil, "disk_usage", fails)
-        assert pk._stereo_signals(probe, tmp_path, -20.0, None) == {}
     assert [(e["event"], e["reason"]) for e in logs] == [
-        ("packager.stereo.lift_skipped", "length unknown"),
-        ("packager.stereo.lift_skipped", "temp space unknown")]
+        ("packager.stereo.lift_skipped", "length unknown")]
 
 
 def test_without_the_temp_space_the_remux_is_as_before(monkeypatch, tmp_path: Path,
