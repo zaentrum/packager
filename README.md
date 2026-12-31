@@ -289,8 +289,9 @@ short of room, the event waits instead, and so it does where there is no memory
 or no process to be had ("When the packager can't work"). A subtitle track's or
 a font run that the packager ends for running over its time still costs that
 alone. The same holds for what a run reads before it decides: an HEVC stream's
-decoder configuration, the check of a copy made through a head, and, for the
-source record, an attachment's first bytes.
+decoder configuration, the head a copy is read through ("HEVC parameter sets":
+building its record, proving it, the copy and its check), and, for the source
+record, an attachment's first bytes.
 
 On library v2 the run's sentinel keeps what its package
 lacks, so that a later run asks the same; a sentinel of an older packager does

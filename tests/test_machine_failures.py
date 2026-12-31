@@ -630,3 +630,47 @@ def test_issue_73_a_temp_folder_that_can_t_be_read_leaves_the_step_not_done(
     assert asked
     _not_done(rig, done)
     assert os.strerror(errno.EIO) in rig.catalog.errors[0]
+
+
+# ------------------------------------------- the copy through a head (issue 75)
+
+@rigs(PACKAGES)
+def test_issue_75_a_killed_copy_through_a_head_leaves_the_step_not_done(
+    rig: Rig, done: list[str], monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    url = "concat:head|rest"
+    monkeypatch.setattr(pk, "_hevc_input", lambda *_args, **_kw: (url, []))
+    monkeypatch.setattr(pk, "_run_ffmpeg_capturing", lambda label, args: (
+        _FFMPEG if url in args else rig.binaries._ffmpeg)(label, args))
+    ran = _ends(monkeypatch, -signal.SIGKILL, "", lambda args: url in args)
+    rig.run()
+    assert ran
+    _not_done(rig, done)
+    assert "killed" in rig.catalog.errors[0]
+
+
+@rigs(PACKAGES)
+def test_issue_75_a_killed_build_of_a_head_s_record_leaves_the_step_not_done(
+    rig: Rig, done: list[str], monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    monkeypatch.setattr(pk, "_parameter_sets_in_band_only", lambda *_args: True)
+    ran = _ends(monkeypatch, -signal.SIGKILL, "",
+                lambda args: str(args[-1]).endswith("-record.mp4"))
+    rig.run()
+    assert ran
+    _not_done(rig, done)
+    assert "killed" in rig.catalog.errors[0]
+
+
+@rigs(PACKAGES)
+def test_issue_75_a_killed_proof_of_a_head_leaves_the_step_not_done(
+    rig: Rig, done: list[str], monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    monkeypatch.setattr(pk, "_parameter_sets_in_band_only", lambda *_args: True)
+    monkeypatch.setattr(pk, "_whole_hvcc", lambda *_args: b"record")
+    monkeypatch.setattr(pk, "_matroska_head", lambda *_args: 10)
+    ran = _ends(monkeypatch, -signal.SIGKILL, "", lambda args: "-show_data_hash" in args)
+    rig.run()
+    assert ran
+    _not_done(rig, done)
+    assert "killed" in rig.catalog.errors[0]
