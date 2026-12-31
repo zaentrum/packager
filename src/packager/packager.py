@@ -3056,12 +3056,14 @@ def _run_copy(label: str, args: list[str], used: str, path: Path, made: Path,
     original's probe is `probe`. One that read a Matroska file through a head
     with a whole record (_whole_record_input) and failed, or made a copy
     _head_copy_off finds off, is run again as without one: the file itself,
-    through the Annex B round trip, as every such file was copied before."""
+    through the Annex B round trip, as every such file was copied before. A
+    failure of the machine's raises instead (_blame_machine)."""
     try:
         _run_ffmpeg_capturing(label, args)
     except PackageError as e:
         if used == str(path):
             raise
+        _blame_machine(f"ffmpeg {label}", e, made)
         log.warning("packager.hevc.whole_record_failed", label=label, path=str(path),
                     error=str(e)[:300])
         _run_ffmpeg_capturing(label, _annex_b_instead(args, used, path))
@@ -3170,7 +3172,7 @@ def _whole_record_input(path: Path, stream_index: int | None, tmpdir: Path,
     url = f"concat:{head}|subfile,,start,{rest},end,0,,:{source}"
     try:
         differ = _first_packets_differ(source, url)
-    except NotReady:                    # a failing storage is waited for, not the proof's doing
+    except (NotReady, _MachineFailed):  # the machine's doing, not the proof's
         raise
     except Exception as e:              # nothing in the proof fails a package: not proven
         differ = f"the proof failed: {type(e).__name__}: {str(e)[:160]}"
@@ -3187,7 +3189,8 @@ def _first_packets_differ(source: str, url: str) -> str | None:
     a join off by a byte that matters there, a dropped Cluster or another
     timestamp scale shows in them. A cover picture's packet is left out on
     both sides: no copy maps it, and one attached behind the Clusters is found
-    only through the SeekHead the head makes a Void."""
+    only through the SeekHead the head makes a Void. A failure of the
+    machine's raises (_blame_machine)."""
     def first(url: str) -> list[tuple[Any, ...]] | None:
         try:
             out = run_tool(
@@ -3198,7 +3201,8 @@ def _first_packets_differ(source: str, url: str) -> str | None:
                 reads=(Path(source),), capture_output=True, text=True, check=True,
                 stdin=subprocess.DEVNULL, timeout=120)
             got = json.loads(out.stdout)
-        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as e:
+            _blame_machine("the first packets can't be read", e)
             return None
         covers = {st.get("index") for st in got.get("streams") or []
                   if isinstance(st, dict) and (st.get("disposition") or {}).get("attached_pic")}
@@ -3219,7 +3223,8 @@ def _first_packets_differ(source: str, url: str) -> str | None:
 
 def _whole_hvcc(path: Path, stream_index: int | None, out: Path) -> bytes | None:
     """The hvcC FFmpeg's MP4 muxer builds from the first packet's parameter
-    sets (that packet copied through Annex B); None where it holds none."""
+    sets (that packet copied through Annex B); None where it holds none. A
+    failure of the machine's raises (_blame_machine)."""
     try:
         run_tool(
             ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", str(path),
@@ -3230,6 +3235,7 @@ def _whole_hvcc(path: Path, stream_index: int | None, out: Path) -> bytes | None
             timeout=120)
         record = _codec_private(out, 0)
     except (OSError, subprocess.SubprocessError) as e:
+        _blame_machine("a stream's decoder configuration can't be read", e, out)
         log.warning("packager.hevc.record_failed", path=str(path), error=str(e)[:200])
         return None
     finally:
