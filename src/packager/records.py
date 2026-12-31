@@ -34,6 +34,7 @@ from .packager import (
     PackageError,
     _audio_marks,
     _commentary,
+    _heads_again,
     _hearing_impaired,
     _source_ordinals,
 )
@@ -77,13 +78,21 @@ def probe_original(path: Path) -> OriginalProbe:
     can't read it, and when ffmpeg gives none of the first bytes of an
     attachment in time (libv2_records.AttachmentTimeout): a record written
     once is never written without the probe that describes its file. A read
-    that failed is waited for (NotReady)."""
+    that failed is waited for (NotReady). attachment_heads does not say why
+    it got none of an attachment's first bytes: those are read once more
+    (packager._heads_again), where a failure of the machine's raises."""
     raw = _probe_verbatim(path)
     if not isinstance(raw, dict):
         raise PackageError(f"ffprobe can't read the original {path.name}, so it gets no record",
                            reasons.unread(path))
     try:
         heads = rec.attachment_heads(str(path), raw)
+        attachments = [s for s in raw.get("streams") or []
+                       if s.get("codec_type") == "attachment" and isinstance(s.get("index"), int)]
+        without = _heads_again("the original's attachments can't be read", path, attachments,
+                               heads)
+        if any(overtime for _, overtime in without):
+            raise rec.AttachmentTimeout("ffmpeg gave no first bytes of an attachment in time")
     except rec.AttachmentTimeout as e:
         # what an attachment is can't be told: a record that counted a font
         # as none would let it go with the original

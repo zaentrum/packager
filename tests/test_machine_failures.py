@@ -2,7 +2,9 @@
 file is broken in itself. A failure of the machine (no room, no memory, a tool
 that was killed) fails the step, which the catalog then tries again, or has
 the event wait (issue 67). So do the lift of a stereo rendition's loudness and
-the read of a font's signature (issue 71).
+the read of a font's signature (issue 71), as do the reads of a source
+record's attachments, of a stream's decoder configuration, of a copy made
+through a head, and of the temp folder's free space (issue 73).
 
 The tools are stand-ins at subprocess.run, so what is judged is what they end
 with and say."""
@@ -22,16 +24,17 @@ from pathlib import Path
 import pytest
 from test_catalog_away import PACKAGES, Rig, rigs
 from test_hdr10 import _probe, _stream
-from test_library_flow import Binaries, Share
+from test_library_flow import Binaries, Share, _raw_probe
 from test_missing_rendition import done  # noqa: F401  (a fixture)
 from test_nothing_lost_unsaid import FONT_ATTACHMENTS
 
-from packager import machine
+from packager import machine, records
 from packager import packager as pk
 from packager.machine import NotReady
 
 _FFMPEG, _FFPROBE = pk._run_ffmpeg_capturing, pk._ffprobe
 _PREPARE = Binaries._prepare
+_PREPARE_SOURCE, _PROBE_ORIGINAL = pk._prepare_source, records.probe_original
 NO_ROOM = os.strerror(errno.ENOSPC)
 NO_MEMORY = os.strerror(errno.ENOMEM)
 BROKEN = "Invalid data found when processing input"
@@ -548,3 +551,82 @@ def test_issue_71_a_signature_with_no_room_leaves_the_step_not_done(
     assert ran
     _not_done(rig, done)
     assert "attachments can't be read" in rig.catalog.errors[0]
+
+
+# ------------------------------------------ the other reads of a run (issue 73)
+
+@rigs([kind for kind in PACKAGES if kind.endswith("v2")])
+def test_issue_73_a_record_s_read_of_a_font_that_is_killed_leaves_the_step_not_done(
+    rig: Rig, done: list[str], monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    raw = _raw_probe(rig.binaries.codec)
+    raw["streams"] = [*raw["streams"], UNNAMED]
+    monkeypatch.setattr(records, "probe_original", _PROBE_ORIGINAL)
+    monkeypatch.setattr(records, "_probe_verbatim", lambda _path: raw)
+    monkeypatch.setattr(records.rec, "ffprobe_version", lambda: "ffprobe version 7.1")
+    ran = _signature(monkeypatch, -signal.SIGKILL, "")
+    rig.run()
+    assert ran
+    _not_done(rig, done)
+    assert "killed" in rig.catalog.errors[0]
+
+
+def test_issue_73_a_record_s_read_of_a_font_over_its_time_gets_no_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(records, "_probe_verbatim", lambda _path: {"streams": [UNNAMED]})
+    _signature(monkeypatch, 0, "")
+    monkeypatch.setattr(pk, "_dump_attachments", lambda _source, _dumps:
+                        subprocess.CompletedProcess([], -1, "", "ran over 300 s: killed"))
+    with pytest.raises(pk.PackageError, match="no record this time"):
+        records.probe_original(_source(tmp_path))
+
+
+@rigs(PACKAGES)
+def test_issue_73_a_killed_read_of_a_decoder_configuration_leaves_the_step_not_done(
+    rig: Rig, done: list[str], monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    ran = _ends(monkeypatch, -signal.SIGKILL, "", lambda args: "-show_data" in args)
+    rig.run()
+    assert ran
+    _not_done(rig, done)
+    assert "killed" in rig.catalog.errors[0]
+
+
+@rigs(PACKAGES)
+def test_issue_73_a_killed_look_at_a_copy_made_through_a_head_leaves_the_step_not_done(
+    rig: Rig, done: list[str], monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    monkeypatch.setattr(pk, "_hevc_input", lambda *_args, **_kw: ("concat:head|rest", []))
+    ran = _ends(monkeypatch, -signal.SIGKILL, "", lambda args: "stream=duration" in args)
+    rig.run()
+    assert ran
+    _not_done(rig, done)
+    assert "killed" in rig.catalog.errors[0]
+
+
+@rigs(PACKAGES)
+def test_issue_73_a_temp_folder_that_can_t_be_read_leaves_the_step_not_done(
+    rig: Rig, done: list[str], monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    real, asked = pk.shutil.disk_usage, []
+
+    def usage(path):
+        if Path(path).name.startswith("pkg-"):
+            asked.append(path)
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return real(path)
+
+    stand_in = pk._ffprobe
+
+    def stereo(path):                      # no surround, one track to lift
+        probe = stand_in(path)
+        return replace(probe, audio=[{**probe.audio[0], "channels": 2}])
+
+    monkeypatch.setattr(pk, "_ffprobe", stereo)
+    monkeypatch.setattr(pk, "_prepare_source", _PREPARE_SOURCE)
+    monkeypatch.setattr(pk.shutil, "disk_usage", usage)
+    rig.run()
+    assert asked
+    _not_done(rig, done)
+    assert os.strerror(errno.EIO) in rig.catalog.errors[0]
