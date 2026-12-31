@@ -674,3 +674,21 @@ def test_issue_75_a_killed_proof_of_a_head_leaves_the_step_not_done(
     assert ran
     _not_done(rig, done)
     assert "killed" in rig.catalog.errors[0]
+
+
+@pytest.mark.parametrize(("error", "raised"), [
+    (errno.EDQUOT, pk.PackageError),
+    (errno.EROFS, pk.PackageError),
+    (errno.ENOMEM, NotReady),
+], ids=["quota", "read-only", "no-memory"])
+def test_issue_75_what_the_build_of_a_head_s_record_says_of_the_machine_is_seen(
+    error: int, raised: type[Exception], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def run(args, **kwargs):               # its words as bytes unless text is asked for
+        said = f"record.mp4: {os.strerror(error)}"
+        raise subprocess.CalledProcessError(
+            1, args, "", said if kwargs.get("text") else said.encode())
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(raised):
+        pk._whole_hvcc(_source(tmp_path), 0, tmp_path / "record.mp4")

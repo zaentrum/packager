@@ -3231,8 +3231,8 @@ def _whole_hvcc(path: Path, stream_index: int | None, out: Path) -> bytes | None
              "-map", f"0:{stream_index}" if stream_index is not None else "0:v:0",
              "-c:v", "copy", "-bsf:v", "hevc_mp4toannexb", "-tag:v", "hvc1", "-frames:v", "1",
              "-an", "-sn", "-dn", "-f", "mp4", str(out)],
-            reads=(path,), capture_output=True, check=True, stdin=subprocess.DEVNULL,
-            timeout=120)
+            reads=(path,), capture_output=True, text=True, errors="replace", check=True,
+            stdin=subprocess.DEVNULL, timeout=120)
         record = _codec_private(out, 0)
     except (OSError, subprocess.SubprocessError) as e:
         _blame_machine("a stream's decoder configuration can't be read", e, out)
