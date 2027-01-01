@@ -4,7 +4,8 @@ that was killed) fails the step, which the catalog then tries again, or has
 the event wait (issue 67). So do the lift of a stereo rendition's loudness and
 the read of a font's signature (issue 71), as do the reads of a source
 record's attachments, of a stream's decoder configuration, of a copy made
-through a head, and of the temp folder's free space (issue 73).
+through a head, and of the temp folder's free space (issue 73), and the
+write of a head and the probe of an original for its record (issue 77).
 
 The tools are stand-ins at subprocess.run, so what is judged is what they end
 with and say."""
@@ -22,7 +23,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from test_catalog_away import PACKAGES, Rig, rigs
+from test_catalog_away import ALL, PACKAGES, Rig, rigs
 from test_hdr10 import _probe, _stream
 from test_library_flow import Binaries, Share, _raw_probe
 from test_missing_rendition import done  # noqa: F401  (a fixture)
@@ -692,3 +693,53 @@ def test_issue_75_what_the_build_of_a_head_s_record_says_of_the_machine_is_seen(
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(raised):
         pk._whole_hvcc(_source(tmp_path), 0, tmp_path / "record.mp4")
+
+
+# ------------------------- a head's write and the record's probe (issue 77)
+
+@rigs(PACKAGES)
+@pytest.mark.parametrize("error", [errno.ENOSPC, errno.EIO, errno.EACCES],
+                         ids=["full-disk", "unreadable", "not-allowed"])
+def test_issue_77_a_head_the_machine_fails_leaves_the_step_not_done(
+    rig: Rig, done: list[str], monkeypatch: pytest.MonkeyPatch, error: int,  # noqa: F811
+) -> None:
+    wrote: list[Path] = []
+
+    def head(_path: Path, _record: bytes, head: Path) -> int:
+        wrote.append(head)                 # reads the original, writes the head
+        raise OSError(error, os.strerror(error))
+
+    monkeypatch.setattr(pk, "_parameter_sets_in_band_only", lambda *_args: True)
+    monkeypatch.setattr(pk, "_whole_hvcc", lambda *_args: b"record")
+    monkeypatch.setattr(pk, "_matroska_head", head)
+    rig.run()
+    assert wrote
+    _not_done(rig, done)
+    assert os.strerror(error) in rig.catalog.errors[0]
+
+
+@rigs([kind for kind in ALL if kind.endswith("v2")])
+@pytest.mark.parametrize(("code", "said", "why"), [
+    (-signal.SIGKILL, "", "killed"),
+    (1, f"a.mkv: {NO_MEMORY}", "no memory"),
+], ids=["killed", "no-memory"])
+def test_issue_77_a_record_s_probe_the_machine_fails_leaves_the_step_not_done(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, code: int, said: str, why: str,
+) -> None:
+    monkeypatch.setattr(records, "probe_original", _PROBE_ORIGINAL)
+    real, ran = subprocess.run, []
+
+    def run(args, *rest, **kwargs):
+        if "-show_chapters" not in args:
+            return real(args, *rest, **kwargs)
+        ran.append(args)                   # its words as bytes unless text is asked for
+        out, err = ("", said) if kwargs.get("text") else (b"", said.encode())
+        return subprocess.CompletedProcess(args, code, out, err)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    rig.run()
+    assert ran
+    assert rig.catalog.steps[rig.step] == "failed" and rig.catalog.rows == 0
+    assert why in rig.catalog.errors[0]
+    # No memory has the event wait: the probe is made again, then given up on.
+    assert (len(ran) > 1) == (why == "no memory")
