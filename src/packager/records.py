@@ -33,6 +33,8 @@ from .packager import (
     Built,
     PackageError,
     _audio_marks,
+    _blame_machine,
+    _blame_storage,
     _commentary,
     _heads_again,
     _hearing_impaired,
@@ -63,13 +65,22 @@ def _probe_verbatim(path: Path) -> Any:
     """The record logic's probe of the file at `path`, made as it makes it
     (libv2_records.FFPROBE_ARGS) but for what ffprobe says on stderr, which
     run_tool judges: it ends well on a file the storage fails in part. None
-    where ffprobe fails."""
+    where ffprobe fails for the file's sake; a failure of the machine's
+    raises (packager._blame_machine)."""
     args = ["error" if a == "quiet" else a for a in rec.FFPROBE_ARGS]
+    what = "the original can't be probed"
     try:
         out = run_tool(["ffprobe", *args, str(path)], reads=(path,), capture_output=True,
+                       text=True, encoding="utf-8", errors="replace",
                        stdin=subprocess.DEVNULL, timeout=300)
-        return json.loads(out.stdout) if out.returncode == 0 and out.stdout else None
-    except (OSError, ValueError, subprocess.SubprocessError):
+        if out.returncode != 0:
+            _blame_machine(what, out)
+            _blame_storage(what, out.stderr, path)
+            return None
+        return json.loads(out.stdout) if out.stdout else None
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        _blame_machine(what, e)
+        _blame_storage(what, e, path)
         return None
 
 

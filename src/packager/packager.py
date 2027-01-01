@@ -3154,7 +3154,9 @@ def _whole_record_input(path: Path, stream_index: int | None, tmpdir: Path,
                         name: str) -> str | None:
     """An ffmpeg input that is the Matroska file at path with a whole hvcC in
     the CodecPrivate of its HEVC track: a head written in tmpdir, then the
-    file's own bytes from the end of its Tracks. None where it can't be made."""
+    file's own bytes from the end of its Tracks. None where it can't be made.
+    A failure of the machine's, at the read of the file or the write of the
+    head, raises instead (_blame_machine, _blame)."""
     source = os.path.abspath(path)
     head = tmpdir / f"{name}-head.mkv"
     if "|" in source or "|" in str(head):   # the concat protocol's separator
@@ -3165,6 +3167,9 @@ def _whole_record_input(path: Path, stream_index: int | None, tmpdir: Path,
     try:
         rest = _matroska_head(Path(source), record, head)
     except (OSError, ValueError, IndexError, StopIteration) as e:   # a 0x00 lead byte: next()
+        if isinstance(e, OSError):      # the file's read, or the head's write
+            _blame_machine("a head can't be written", e, head)
+            _blame("a head can't be written", str(e), Path(source))
         log.warning("packager.hevc.head_failed", path=source, error=str(e)[:200])
         return None
     if rest is None:
